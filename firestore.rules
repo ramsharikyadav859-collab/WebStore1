@@ -1,0 +1,721 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Global Primitives & Role Helpers
+    // =========================================================================
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isEmailVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isBootstrappedAdmin() {
+      return isEmailVerified() && request.auth.token.email == 'ramsharikyadav859@gmail.com';
+    }
+
+    function userDocExists() {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function getUserData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isActiveUser() {
+      return isEmailVerified() && userDocExists() && getUserData().status == 'active';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (isActiveUser() && getUserData().role == 'admin');
+    }
+
+    function isManagerOrAdmin() {
+      return isAdmin() || (isActiveUser() && getUserData().role == 'manager');
+    }
+
+    function isStaff() {
+      return isAdmin() || (isActiveUser() && getUserData().role in ['admin', 'manager', 'storekeeper']);
+    }
+
+    function isValidUnit(unit) {
+      return unit in ['kg', 'g', 'L', 'ml', 'pcs', 'pack', 'box', 'dozen', 'tin', 'bag'];
+    }
+
+    function isValidDateStr(d) {
+      return d is string && d.size() == 10 && d.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isOptStr(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    // =========================================================================
+    // Entity Validation Blueprints (Anti-Update-Gap)
+    // =========================================================================
+    function isValidHotel(data) {
+      return data.keys().hasAll(['hotelId', 'name', 'currency', 'lowStockAlertEnabled', 'priceHikeThresholdPct', 'updatedBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['hotelId', 'name', 'address', 'city', 'gstNumber', 'phone', 'email', 'currency', 'lowStockAlertEnabled', 'priceHikeThresholdPct', 'updatedBy', 'createdAt', 'updatedAt'])
+        && isValidId(data.hotelId)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && isOptStr(data, 'address', 300)
+        && isOptStr(data, 'city', 80)
+        && isOptStr(data, 'gstNumber', 30)
+        && isOptStr(data, 'phone', 30)
+        && isOptStr(data, 'email', 150)
+        && data.currency == 'INR'
+        && data.lowStockAlertEnabled is bool
+        && data.priceHikeThresholdPct is number && data.priceHikeThresholdPct >= 0 && data.priceHikeThresholdPct <= 100
+        && isValidId(data.updatedBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUser(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'role', 'status', 'hotelId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'phone', 'role', 'status', 'hotelId', 'department', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 150
+        && isOptStr(data, 'phone', 30)
+        && data.role in ['admin', 'manager', 'storekeeper']
+        && data.status in ['active', 'inactive']
+        && data.hotelId == 'hotel-main'
+        && isOptStr(data, 'department', 80)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCategory(data) {
+      return data.keys().hasAll(['categoryId', 'hotelId', 'name', 'isActive', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['categoryId', 'hotelId', 'name', 'nameHi', 'description', 'isActive', 'createdBy', 'createdAt', 'updatedAt'])
+        && isValidId(data.categoryId)
+        && data.hotelId == 'hotel-main'
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && isOptStr(data, 'nameHi', 80)
+        && isOptStr(data, 'description', 300)
+        && data.isActive is bool
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidItem(data) {
+      return data.keys().hasAll(['itemId', 'itemCode', 'hotelId', 'name', 'categoryId', 'categoryName', 'unit', 'openingStock', 'currentStock', 'minimumStock', 'lastPurchaseRate', 'currentMarketRate', 'isActive', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['itemId', 'itemCode', 'hotelId', 'name', 'nameHi', 'categoryId', 'categoryName', 'unit', 'openingStock', 'currentStock', 'minimumStock', 'lastPurchaseRate', 'currentMarketRate', 'preferredSupplierId', 'preferredSupplierName', 'description', 'remarks', 'isActive', 'createdBy', 'createdAt', 'updatedAt'])
+        && isValidId(data.itemId)
+        && data.itemCode is string && data.itemCode.size() >= 1 && data.itemCode.size() <= 40
+        && data.hotelId == 'hotel-main'
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && isOptStr(data, 'nameHi', 120)
+        && isValidId(data.categoryId)
+        && data.categoryName is string && data.categoryName.size() >= 1 && data.categoryName.size() <= 80
+        && isValidUnit(data.unit)
+        && data.openingStock is number && data.openingStock >= 0
+        && data.currentStock is number && data.currentStock >= 0
+        && data.minimumStock is number && data.minimumStock >= 0
+        && data.lastPurchaseRate is number && data.lastPurchaseRate >= 0
+        && data.currentMarketRate is number && data.currentMarketRate >= 0
+        && isOptStr(data, 'preferredSupplierId', 128)
+        && isOptStr(data, 'preferredSupplierName', 120)
+        && isOptStr(data, 'description', 500)
+        && isOptStr(data, 'remarks', 500)
+        && data.isActive is bool
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSupplier(data) {
+      return data.keys().hasAll(['supplierId', 'hotelId', 'name', 'isActive', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['supplierId', 'hotelId', 'name', 'contactPerson', 'phone', 'email', 'gstNumber', 'address', 'categoryFocus', 'paymentTerms', 'rating', 'isActive', 'createdBy', 'createdAt', 'updatedAt'])
+        && isValidId(data.supplierId)
+        && data.hotelId == 'hotel-main'
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && isOptStr(data, 'contactPerson', 100)
+        && isOptStr(data, 'phone', 30)
+        && isOptStr(data, 'email', 150)
+        && isOptStr(data, 'gstNumber', 30)
+        && isOptStr(data, 'address', 300)
+        && isOptStr(data, 'categoryFocus', 100)
+        && isOptStr(data, 'paymentTerms', 100)
+        && (!('rating' in data) || (data.rating is number && data.rating >= 0 && data.rating <= 5))
+        && data.isActive is bool
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPurchase(data) {
+      return data.keys().hasAll(['purchaseId', 'hotelId', 'supplierId', 'supplierName', 'invoiceNumber', 'purchaseDate', 'subtotal', 'discountAmount', 'gstAmount', 'totalAmount', 'paymentStatus', 'status', 'itemCount', 'createdBy', 'createdByName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['purchaseId', 'hotelId', 'supplierId', 'supplierName', 'invoiceNumber', 'purchaseDate', 'subtotal', 'discountAmount', 'gstAmount', 'totalAmount', 'paymentStatus', 'status', 'invoiceUrl', 'invoiceFileName', 'remarks', 'itemCount', 'createdBy', 'createdByName', 'confirmedBy', 'createdAt', 'updatedAt'])
+        && isValidId(data.purchaseId)
+        && data.hotelId == 'hotel-main'
+        && isValidId(data.supplierId)
+        && data.supplierName is string && data.supplierName.size() >= 1 && data.supplierName.size() <= 120
+        && data.invoiceNumber is string && data.invoiceNumber.size() >= 1 && data.invoiceNumber.size() <= 60
+        && isValidDateStr(data.purchaseDate)
+        && data.subtotal is number && data.subtotal >= 0
+        && data.discountAmount is number && data.discountAmount >= 0
+        && data.gstAmount is number && data.gstAmount >= 0
+        && data.totalAmount is number && data.totalAmount >= 0
+        && data.paymentStatus in ['paid', 'pending', 'partial']
+        && data.status in ['draft', 'confirmed', 'cancelled']
+        && isOptStr(data, 'invoiceUrl', 1000)
+        && isOptStr(data, 'invoiceFileName', 200)
+        && isOptStr(data, 'remarks', 500)
+        && data.itemCount is number && data.itemCount >= 0
+        && isValidId(data.createdBy)
+        && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 100
+        && isOptStr(data, 'confirmedBy', 128)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPurchaseItem(data) {
+      return data.keys().hasAll(['purchaseItemId', 'hotelId', 'purchaseId', 'purchaseDate', 'supplierId', 'supplierName', 'itemId', 'itemName', 'quantity', 'unit', 'rate', 'discountPct', 'gstPct', 'lineTotal', 'createdBy', 'createdAt'])
+        && data.keys().hasOnly(['purchaseItemId', 'hotelId', 'purchaseId', 'purchaseDate', 'supplierId', 'supplierName', 'itemId', 'itemName', 'quantity', 'unit', 'rate', 'discountPct', 'gstPct', 'lineTotal', 'remarks', 'createdBy', 'createdAt'])
+        && isValidId(data.purchaseItemId)
+        && data.hotelId == 'hotel-main'
+        && isValidId(data.purchaseId)
+        && isValidDateStr(data.purchaseDate)
+        && isValidId(data.supplierId)
+        && data.supplierName is string && data.supplierName.size() >= 1 && data.supplierName.size() <= 120
+        && isValidId(data.itemId)
+        && data.itemName is string && data.itemName.size() >= 1 && data.itemName.size() <= 120
+        && data.quantity is number && data.quantity > 0
+        && isValidUnit(data.unit)
+        && data.rate is number && data.rate >= 0
+        && data.discountPct is number && data.discountPct >= 0 && data.discountPct <= 100
+        && data.gstPct is number && data.gstPct >= 0 && data.gstPct <= 100
+        && data.lineTotal is number && data.lineTotal >= 0
+        && isOptStr(data, 'remarks', 300)
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidStockTransaction(data) {
+      return data.keys().hasAll(['transactionId', 'hotelId', 'itemId', 'itemName', 'unit', 'type', 'quantity', 'previousStock', 'newStock', 'unitRate', 'totalValue', 'transactionDate', 'referenceType', 'createdBy', 'createdByName', 'createdAt'])
+        && data.keys().hasOnly(['transactionId', 'hotelId', 'itemId', 'itemName', 'unit', 'type', 'quantity', 'previousStock', 'newStock', 'unitRate', 'totalValue', 'transactionDate', 'referenceType', 'referenceId', 'department', 'remarks', 'createdBy', 'createdByName', 'createdAt'])
+        && isValidId(data.transactionId)
+        && data.hotelId == 'hotel-main'
+        && isValidId(data.itemId)
+        && data.itemName is string && data.itemName.size() >= 1 && data.itemName.size() <= 120
+        && isValidUnit(data.unit)
+        && data.type in ['stock_in', 'stock_out', 'purchase', 'wastage', 'adjustment']
+        && data.quantity is number && data.quantity > 0
+        && data.previousStock is number && data.previousStock >= 0
+        && data.newStock is number && data.newStock >= 0
+        && data.unitRate is number && data.unitRate >= 0
+        && data.totalValue is number && data.totalValue >= 0
+        && isValidDateStr(data.transactionDate)
+        && data.referenceType in ['manual', 'purchase', 'daily_register']
+        && isOptStr(data, 'referenceId', 128)
+        && isOptStr(data, 'department', 80)
+        && isOptStr(data, 'remarks', 500)
+        && isValidId(data.createdBy)
+        && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 100
+        && data.createdAt is timestamp;
+    }
+
+    function isValidDailyStock(data) {
+      return data.keys().hasAll(['dailyStockId', 'hotelId', 'date', 'itemId', 'itemName', 'categoryName', 'unit', 'openingStock', 'received', 'purchased', 'consumed', 'wastage', 'closingStock', 'isConfirmed', 'staffId', 'staffName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['dailyStockId', 'hotelId', 'date', 'itemId', 'itemName', 'categoryName', 'unit', 'openingStock', 'received', 'purchased', 'consumed', 'wastage', 'closingStock', 'remarks', 'isConfirmed', 'confirmedBy', 'confirmedByName', 'staffId', 'staffName', 'createdAt', 'updatedAt'])
+        && isValidId(data.dailyStockId)
+        && data.hotelId == 'hotel-main'
+        && isValidDateStr(data.date)
+        && isValidId(data.itemId)
+        && data.itemName is string && data.itemName.size() >= 1 && data.itemName.size() <= 120
+        && data.categoryName is string && data.categoryName.size() >= 1 && data.categoryName.size() <= 80
+        && isValidUnit(data.unit)
+        && data.openingStock is number && data.openingStock >= 0
+        && data.received is number && data.received >= 0
+        && data.purchased is number && data.purchased >= 0
+        && data.consumed is number && data.consumed >= 0
+        && data.wastage is number && data.wastage >= 0
+        && data.closingStock is number && data.closingStock >= 0
+        && isOptStr(data, 'remarks', 500)
+        && data.isConfirmed is bool
+        && isOptStr(data, 'confirmedBy', 128)
+        && isOptStr(data, 'confirmedByName', 100)
+        && isValidId(data.staffId)
+        && data.staffName is string && data.staffName.size() >= 1 && data.staffName.size() <= 100
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSupplierPrice(data) {
+      return data.keys().hasAll(['priceId', 'hotelId', 'itemId', 'itemName', 'categoryName', 'supplierId', 'supplierName', 'quotedUnit', 'baseUnit', 'conversionFactor', 'quotedRate', 'gstPct', 'normalizedRateExclGst', 'normalizedRateInclGst', 'effectiveDate', 'updatedBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['priceId', 'hotelId', 'itemId', 'itemName', 'categoryName', 'supplierId', 'supplierName', 'quotedUnit', 'baseUnit', 'conversionFactor', 'quotedRate', 'gstPct', 'normalizedRateExclGst', 'normalizedRateInclGst', 'effectiveDate', 'remarks', 'updatedBy', 'createdAt', 'updatedAt'])
+        && isValidId(data.priceId)
+        && data.hotelId == 'hotel-main'
+        && isValidId(data.itemId)
+        && data.itemName is string && data.itemName.size() >= 1 && data.itemName.size() <= 120
+        && data.categoryName is string && data.categoryName.size() >= 1 && data.categoryName.size() <= 80
+        && isValidId(data.supplierId)
+        && data.supplierName is string && data.supplierName.size() >= 1 && data.supplierName.size() <= 120
+        && data.quotedUnit is string && data.quotedUnit.size() >= 1 && data.quotedUnit.size() <= 40
+        && isValidUnit(data.baseUnit)
+        && data.conversionFactor is number && data.conversionFactor > 0
+        && data.quotedRate is number && data.quotedRate >= 0
+        && data.gstPct is number && data.gstPct >= 0 && data.gstPct <= 100
+        && data.normalizedRateExclGst is number && data.normalizedRateExclGst >= 0
+        && data.normalizedRateInclGst is number && data.normalizedRateInclGst >= 0
+        && isValidDateStr(data.effectiveDate)
+        && isOptStr(data, 'remarks', 300)
+        && isValidId(data.updatedBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPriceHistory(data) {
+      return data.keys().hasAll(['historyId', 'hotelId', 'itemId', 'itemName', 'categoryName', 'unit', 'supplierName', 'previousPrice', 'newPrice', 'amountIncreased', 'percentageIncreased', 'changeDate', 'isAlertTriggered', 'createdBy', 'createdByName', 'createdAt'])
+        && data.keys().hasOnly(['historyId', 'hotelId', 'itemId', 'itemName', 'categoryName', 'unit', 'supplierId', 'supplierName', 'previousPrice', 'newPrice', 'amountIncreased', 'percentageIncreased', 'changeDate', 'reason', 'managementNotes', 'isAlertTriggered', 'createdBy', 'createdByName', 'createdAt'])
+        && isValidId(data.historyId)
+        && data.hotelId == 'hotel-main'
+        && isValidId(data.itemId)
+        && data.itemName is string && data.itemName.size() >= 1 && data.itemName.size() <= 120
+        && data.categoryName is string && data.categoryName.size() >= 1 && data.categoryName.size() <= 80
+        && isValidUnit(data.unit)
+        && isOptStr(data, 'supplierId', 128)
+        && data.supplierName is string && data.supplierName.size() >= 1 && data.supplierName.size() <= 120
+        && data.previousPrice is number && data.previousPrice >= 0
+        && data.newPrice is number && data.newPrice >= 0
+        && data.amountIncreased is number
+        && data.percentageIncreased is number
+        && isValidDateStr(data.changeDate)
+        && isOptStr(data, 'reason', 300)
+        && isOptStr(data, 'managementNotes', 500)
+        && data.isAlertTriggered is bool
+        && isValidId(data.createdBy)
+        && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 100
+        && data.createdAt is timestamp;
+    }
+
+    function isValidNote(data) {
+      return data.keys().hasAll(['noteId', 'hotelId', 'entityType', 'title', 'description', 'priority', 'followUpStatus', 'createdBy', 'createdByName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['noteId', 'hotelId', 'entityType', 'entityId', 'entityLabel', 'title', 'description', 'priority', 'followUpStatus', 'createdBy', 'createdByName', 'createdAt', 'updatedAt'])
+        && isValidId(data.noteId)
+        && data.hotelId == 'hotel-main'
+        && data.entityType in ['item', 'supplier', 'purchase', 'stock_transaction', 'general']
+        && isOptStr(data, 'entityId', 128)
+        && isOptStr(data, 'entityLabel', 150)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 150
+        && data.description is string && data.description.size() >= 1 && data.description.size() <= 2000
+        && data.priority in ['low', 'medium', 'high', 'urgent']
+        && data.followUpStatus in ['open', 'in_progress', 'resolved']
+        && isValidId(data.createdBy)
+        && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 100
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll(['notificationId', 'hotelId', 'type', 'title', 'message', 'severity', 'isRead', 'createdBy', 'createdAt'])
+        && data.keys().hasOnly(['notificationId', 'hotelId', 'type', 'title', 'message', 'severity', 'entityType', 'entityId', 'isRead', 'createdBy', 'createdAt'])
+        && isValidId(data.notificationId)
+        && data.hotelId == 'hotel-main'
+        && data.type in ['low_stock', 'out_of_stock', 'price_hike', 'purchase_confirmed', 'daily_closing', 'system']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 150
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 500
+        && data.severity in ['info', 'warning', 'critical']
+        && isOptStr(data, 'entityType', 50)
+        && isOptStr(data, 'entityId', 128)
+        && data.isRead is bool
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['logId', 'hotelId', 'action', 'entityType', 'entityId', 'summary', 'actorUid', 'actorName', 'actorRole', 'createdAt'])
+        && data.keys().hasOnly(['logId', 'hotelId', 'action', 'entityType', 'entityId', 'summary', 'actorUid', 'actorName', 'actorRole', 'createdAt'])
+        && isValidId(data.logId)
+        && data.hotelId == 'hotel-main'
+        && data.action is string && data.action.size() >= 1 && data.action.size() <= 80
+        && data.entityType is string && data.entityType.size() >= 1 && data.entityType.size() <= 60
+        && data.entityId is string && data.entityId.size() >= 1 && data.entityId.size() <= 128
+        && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 500
+        && isValidId(data.actorUid)
+        && data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 100
+        && data.actorRole in ['admin', 'manager', 'storekeeper']
+        && data.createdAt is timestamp;
+    }
+
+    // =========================================================================
+    // 1. Hotels
+    // =========================================================================
+    match /hotels/{hotelId} {
+      allow get: if isStaff() && isValidId(hotelId);
+      allow list: if isEmailVerified() && resource.data.hotelId == 'hotel-main';
+      allow create: if isAdmin()
+        && isValidId(hotelId)
+        && isValidHotel(incoming())
+        && incoming().hotelId == hotelId
+        && incoming().updatedBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(hotelId)
+        && isValidHotel(incoming())
+        && incoming().hotelId == existing().hotelId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'address', 'city', 'gstNumber', 'phone', 'email', 'lowStockAlertEnabled', 'priceHikeThresholdPct', 'updatedBy', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // 2. Users (PII Isolated: Owner or Admin only)
+    // =========================================================================
+    match /users/{userId} {
+      allow get: if isEmailVerified() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isEmailVerified() && (resource.data.uid == request.auth.uid || request.auth.token.email == 'ramsharikyadav859@gmail.com');
+      allow create: if isEmailVerified()
+        && isValidId(userId)
+        && isValidUser(incoming())
+        && incoming().uid == userId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (isBootstrappedAdmin() && isOwner(userId) && incoming().role == 'admin' && incoming().status == 'active') ||
+          (isOwner(userId) && incoming().role == 'storekeeper' && incoming().status == 'active') ||
+          isAdmin()
+        );
+      allow update: if isEmailVerified()
+        && isValidId(userId)
+        && isValidUser(incoming())
+        && incoming().uid == existing().uid
+        && incoming().hotelId == existing().hotelId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'role', 'status', 'department', 'updatedAt'])) ||
+          (isOwner(userId) && incoming().role == existing().role && incoming().status == existing().status && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'department', 'updatedAt']))
+        );
+      allow delete: if isAdmin() && isValidId(userId) && userId != request.auth.uid;
+    }
+
+    // =========================================================================
+    // 3. Categories
+    // =========================================================================
+    match /categories/{categoryId} {
+      allow get: if isStaff() && isValidId(categoryId);
+      allow list: if isEmailVerified() && resource.data.hotelId == 'hotel-main';
+      allow create: if isManagerOrAdmin()
+        && isValidId(categoryId)
+        && isValidCategory(incoming())
+        && incoming().categoryId == categoryId
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isManagerOrAdmin()
+        && isValidId(categoryId)
+        && isValidCategory(incoming())
+        && incoming().categoryId == existing().categoryId
+        && incoming().hotelId == existing().hotelId
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'nameHi', 'description', 'isActive', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(categoryId);
+    }
+
+    // =========================================================================
+    // 4. Grocery Items
+    // =========================================================================
+    match /items/{itemId} {
+      allow get: if isStaff() && isValidId(itemId);
+      allow list: if isEmailVerified() && resource.data.hotelId == 'hotel-main';
+      allow create: if isManagerOrAdmin()
+        && isValidId(itemId)
+        && isValidItem(incoming())
+        && incoming().itemId == itemId
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/categories/$(incoming().categoryId));
+      allow update: if isStaff()
+        && isValidId(itemId)
+        && isValidItem(incoming())
+        && incoming().itemId == existing().itemId
+        && incoming().hotelId == existing().hotelId
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isManagerOrAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['itemCode', 'name', 'nameHi', 'categoryId', 'categoryName', 'unit', 'openingStock', 'currentStock', 'minimumStock', 'lastPurchaseRate', 'currentMarketRate', 'preferredSupplierId', 'preferredSupplierName', 'description', 'remarks', 'isActive', 'updatedAt'])) ||
+          (isStaff() && incoming().diff(existing()).affectedKeys().hasOnly(['currentStock', 'updatedAt']))
+        );
+      allow delete: if isAdmin() && isValidId(itemId);
+    }
+
+    // =========================================================================
+    // 5. Suppliers
+    // =========================================================================
+    match /suppliers/{supplierId} {
+      allow get: if isStaff() && isValidId(supplierId);
+      allow list: if isEmailVerified() && resource.data.hotelId == 'hotel-main';
+      allow create: if isManagerOrAdmin()
+        && isValidId(supplierId)
+        && isValidSupplier(incoming())
+        && incoming().supplierId == supplierId
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isManagerOrAdmin()
+        && isValidId(supplierId)
+        && isValidSupplier(incoming())
+        && incoming().supplierId == existing().supplierId
+        && incoming().hotelId == existing().hotelId
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'contactPerson', 'phone', 'email', 'gstNumber', 'address', 'categoryFocus', 'paymentTerms', 'rating', 'isActive', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(supplierId);
+    }
+
+    // =========================================================================
+    // 6. Purchases (Terminal State Locking on Confirmed/Cancelled)
+    // =========================================================================
+    match /purchases/{purchaseId} {
+      allow get: if isStaff() && isValidId(purchaseId);
+      allow list: if isEmailVerified() && resource.data.hotelId == 'hotel-main';
+      allow create: if isManagerOrAdmin()
+        && isValidId(purchaseId)
+        && isValidPurchase(incoming())
+        && incoming().purchaseId == purchaseId
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/suppliers/$(incoming().supplierId));
+      allow update: if isManagerOrAdmin()
+        && isValidId(purchaseId)
+        && isValidPurchase(incoming())
+        && incoming().purchaseId == existing().purchaseId
+        && incoming().hotelId == existing().hotelId
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (existing().status == 'draft' && incoming().diff(existing()).affectedKeys().hasOnly(['supplierId', 'supplierName', 'invoiceNumber', 'purchaseDate', 'subtotal', 'discountAmount', 'gstAmount', 'totalAmount', 'paymentStatus', 'status', 'invoiceUrl', 'invoiceFileName', 'remarks', 'itemCount', 'confirmedBy', 'updatedAt'])) ||
+          (existing().status == 'confirmed' && incoming().status == 'confirmed' && incoming().diff(existing()).affectedKeys().hasOnly(['paymentStatus', 'invoiceUrl', 'invoiceFileName', 'remarks', 'updatedAt'])) ||
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['paymentStatus', 'status', 'invoiceUrl', 'invoiceFileName', 'remarks', 'confirmedBy', 'updatedAt']))
+        );
+      allow delete: if isAdmin() && isValidId(purchaseId) && existing().status == 'draft';
+    }
+
+    // =========================================================================
+    // 7. Purchase Items
+    // =========================================================================
+    match /purchaseItems/{purchaseItemId} {
+      allow get: if isStaff() && isValidId(purchaseItemId);
+      allow list: if isEmailVerified() && resource.data.hotelId == 'hotel-main';
+      allow create: if isManagerOrAdmin()
+        && isValidId(purchaseItemId)
+        && isValidPurchaseItem(incoming())
+        && incoming().purchaseItemId == purchaseItemId
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && existsAfter(/databases/$(database)/documents/purchases/$(incoming().purchaseId))
+        && exists(/databases/$(database)/documents/items/$(incoming().itemId));
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(purchaseItemId);
+    }
+
+    // =========================================================================
+    // 8. Stock Transactions (Append-Only Ledger)
+    // =========================================================================
+    match /stockTransactions/{transactionId} {
+      allow get: if isStaff() && isValidId(transactionId);
+      allow list: if isEmailVerified() && resource.data.hotelId == 'hotel-main';
+      allow create: if isStaff()
+        && isValidId(transactionId)
+        && isValidStockTransaction(incoming())
+        && incoming().transactionId == transactionId
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/items/$(incoming().itemId));
+      allow update, delete: if false;
+    }
+
+    // =========================================================================
+    // 9. Daily Stock Register (Terminal Lock when Confirmed)
+    // =========================================================================
+    match /dailyStock/{dailyStockId} {
+      allow get: if isStaff() && isValidId(dailyStockId);
+      allow list: if isEmailVerified() && resource.data.hotelId == 'hotel-main';
+      allow create: if isStaff()
+        && isValidId(dailyStockId)
+        && isValidDailyStock(incoming())
+        && incoming().dailyStockId == dailyStockId
+        && incoming().staffId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/items/$(incoming().itemId));
+      allow update: if isStaff()
+        && isValidId(dailyStockId)
+        && isValidDailyStock(incoming())
+        && incoming().dailyStockId == existing().dailyStockId
+        && incoming().hotelId == existing().hotelId
+        && incoming().date == existing().date
+        && incoming().itemId == existing().itemId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (existing().isConfirmed == false && incoming().diff(existing()).affectedKeys().hasOnly(['openingStock', 'received', 'purchased', 'consumed', 'wastage', 'closingStock', 'remarks', 'isConfirmed', 'confirmedBy', 'confirmedByName', 'staffId', 'staffName', 'updatedAt'])) ||
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['openingStock', 'received', 'purchased', 'consumed', 'wastage', 'closingStock', 'remarks', 'isConfirmed', 'confirmedBy', 'confirmedByName', 'staffId', 'staffName', 'updatedAt']))
+        );
+      allow delete: if isAdmin() && isValidId(dailyStockId);
+    }
+
+    // =========================================================================
+    // 10. Supplier Prices
+    // =========================================================================
+    match /supplierPrices/{priceId} {
+      allow get: if isStaff() && isValidId(priceId);
+      allow list: if isEmailVerified() && resource.data.hotelId == 'hotel-main';
+      allow create: if isManagerOrAdmin()
+        && isValidId(priceId)
+        && isValidSupplierPrice(incoming())
+        && incoming().priceId == priceId
+        && incoming().updatedBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/items/$(incoming().itemId))
+        && exists(/databases/$(database)/documents/suppliers/$(incoming().supplierId));
+      allow update: if isManagerOrAdmin()
+        && isValidId(priceId)
+        && isValidSupplierPrice(incoming())
+        && incoming().priceId == existing().priceId
+        && incoming().hotelId == existing().hotelId
+        && incoming().itemId == existing().itemId
+        && incoming().supplierId == existing().supplierId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['itemName', 'categoryName', 'supplierName', 'quotedUnit', 'baseUnit', 'conversionFactor', 'quotedRate', 'gstPct', 'normalizedRateExclGst', 'normalizedRateInclGst', 'effectiveDate', 'remarks', 'updatedBy', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(priceId);
+    }
+
+    // =========================================================================
+    // 11. Price History (No Deletion Allowed)
+    // =========================================================================
+    match /priceHistory/{historyId} {
+      allow get: if isStaff() && isValidId(historyId);
+      allow list: if isEmailVerified() && resource.data.hotelId == 'hotel-main';
+      allow create: if isManagerOrAdmin()
+        && isValidId(historyId)
+        && isValidPriceHistory(incoming())
+        && incoming().historyId == historyId
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/items/$(incoming().itemId));
+      allow update: if isManagerOrAdmin()
+        && isValidId(historyId)
+        && isValidPriceHistory(incoming())
+        && incoming().historyId == existing().historyId
+        && incoming().hotelId == existing().hotelId
+        && incoming().itemId == existing().itemId
+        && incoming().previousPrice == existing().previousPrice
+        && incoming().newPrice == existing().newPrice
+        && incoming().amountIncreased == existing().amountIncreased
+        && incoming().percentageIncreased == existing().percentageIncreased
+        && incoming().changeDate == existing().changeDate
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['reason', 'managementNotes']);
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // 12. Notes & Remarks
+    // =========================================================================
+    match /notes/{noteId} {
+      allow get: if isStaff() && isValidId(noteId);
+      allow list: if isEmailVerified() && resource.data.hotelId == 'hotel-main';
+      allow create: if isStaff()
+        && isValidId(noteId)
+        && isValidNote(incoming())
+        && incoming().noteId == noteId
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isStaff()
+        && isValidId(noteId)
+        && isValidNote(incoming())
+        && incoming().noteId == existing().noteId
+        && incoming().hotelId == existing().hotelId
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isManagerOrAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'priority', 'followUpStatus', 'updatedAt'])) ||
+          (existing().createdBy == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'priority', 'followUpStatus', 'updatedAt']))
+        );
+      allow delete: if (isAdmin() || (isStaff() && existing().createdBy == request.auth.uid)) && isValidId(noteId);
+    }
+
+    // =========================================================================
+    // 13. Notifications
+    // =========================================================================
+    match /notifications/{notificationId} {
+      allow get: if isStaff() && isValidId(notificationId);
+      allow list: if isEmailVerified() && resource.data.hotelId == 'hotel-main';
+      allow create: if isStaff()
+        && isValidId(notificationId)
+        && isValidNotification(incoming())
+        && incoming().notificationId == notificationId
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if isStaff()
+        && isValidId(notificationId)
+        && isValidNotification(incoming())
+        && incoming().notificationId == existing().notificationId
+        && incoming().hotelId == existing().hotelId
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['isRead']);
+      allow delete: if isAdmin() && isValidId(notificationId);
+    }
+
+    // =========================================================================
+    // 14. Audit Logs (Append-Only)
+    // =========================================================================
+    match /auditLogs/{logId} {
+      allow get: if isManagerOrAdmin() && isValidId(logId);
+      allow list: if isEmailVerified() && resource.data.hotelId == 'hotel-main';
+      allow create: if isStaff()
+        && isValidId(logId)
+        && isValidAuditLog(incoming())
+        && incoming().logId == logId
+        && incoming().actorUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+  }
+}
