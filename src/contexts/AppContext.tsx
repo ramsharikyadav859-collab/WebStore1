@@ -34,6 +34,7 @@ interface AppContextValue {
   authUser: FirebaseUser | null;
   userProfile: UserProfile | null;
   authLoading: boolean;
+  authError: string | null;
   dataLoading: boolean;
   signInWithGoogle: () => Promise<void>;
   signOut: () => Promise<void>;
@@ -74,6 +75,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [authUser, setAuthUser] = useState<FirebaseUser | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
+  const [authError, setAuthError] = useState<string | null>(null);
   const [dataLoading, setDataLoading] = useState(false);
 
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
@@ -151,9 +153,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           user.displayName || user.email?.split('@')[0] || 'Hotel Staff'
         );
         setUserProfile(profile);
+        setAuthError(null);
       } catch (err) {
         console.error('Failed to provision user profile:', err);
         setUserProfile(null);
+        setAuthError(err instanceof Error ? err.message : 'Failed to load staff profile from Firestore.');
       } finally {
         setAuthLoading(false);
       }
@@ -269,11 +273,24 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, [authUser, userProfile]);
 
   const signInWithGoogle = useCallback(async () => {
+    setAuthError(null);
     try {
       await signInWithPopup(auth, googleProvider);
       pushToast({ title: 'Signed in successfully', variant: 'success' });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Google Sign-In failed';
+      const code = (err as { code?: string })?.code || '';
+      const host = typeof window !== 'undefined' ? window.location.hostname : '';
+      let msg = err instanceof Error ? err.message : 'Google Sign-In failed';
+      if (code === 'auth/unauthorized-domain') {
+        msg = `Domain "${host}" is not authorized in Firebase Auth. Add "${host}" in Firebase Console -> Authentication -> Settings -> Authorized domains (Project: gen-lang-client-0793004608).`;
+      } else if (code === 'auth/popup-blocked') {
+        msg = 'Sign-in popup was blocked by the browser. Please allow popups for this site and try again.';
+      } else if (code === 'auth/popup-closed-by-user') {
+        msg = 'Sign-in popup was closed before completing Google authentication.';
+      } else if (code === 'auth/operation-not-allowed') {
+        msg = 'Google Sign-In provider is not enabled in Firebase Console -> Authentication -> Sign-in method.';
+      }
+      setAuthError(msg);
       pushToast({ title: 'Authentication failed', description: msg, variant: 'error' });
     }
   }, [pushToast]);
@@ -292,6 +309,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       authUser,
       userProfile,
       authLoading,
+      authError,
       dataLoading,
       signInWithGoogle,
       signOut,
@@ -327,6 +345,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       authUser,
       userProfile,
       authLoading,
+      authError,
       dataLoading,
       signInWithGoogle,
       signOut,

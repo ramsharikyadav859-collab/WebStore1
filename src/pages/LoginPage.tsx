@@ -1,12 +1,12 @@
 import { useState } from 'react';
-import { ShieldCheck, KeyRound, PackageCheck, ArrowRight } from 'lucide-react';
+import { AlertTriangle, ShieldCheck, KeyRound, PackageCheck, ArrowRight } from 'lucide-react';
 import { useApp } from '../contexts/AppContext';
 
 const HERO_IMG = '/src/assets/images/hotel_pantry_editorial_1796117260468.jpg';
 const EMBLEM_IMG = '/src/assets/images/hotel_brand_emblem_1796117259777.jpg';
 
 export function LoginPage() {
-  const { signInWithGoogle, authLoading } = useApp();
+  const { signInWithGoogle, authLoading, authError } = useApp();
   const [signingIn, setSigningIn] = useState(false);
   const [heroError, setHeroError] = useState(false);
   const [emblemError, setEmblemError] = useState(false);
@@ -94,6 +94,16 @@ export function LoginPage() {
               Authenticate with your verified Google account. Access permissions are enforced server-side per staff role.
             </p>
           </div>
+
+          {authError && (
+            <div className="p-3.5 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-800 dark:text-red-300 flex items-start gap-2.5">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-red-600 dark:text-red-400" />
+              <div className="space-y-1 break-words">
+                <p className="font-semibold">Authentication Error</p>
+                <p>{authError}</p>
+              </div>
+            </div>
+          )}
 
           <button
             type="button"
