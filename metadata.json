@@ -1,6 +1,6 @@
 {
   "name": "Hotel Grocery Stock & Price Manager",
   "description": "Production-ready hotel grocery inventory, daily stock register, supplier price comparison, price hike tracking, and purchase management system.",
-  "requestFramePermissions": [],
+  "requestFramePermissions": ["camera"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

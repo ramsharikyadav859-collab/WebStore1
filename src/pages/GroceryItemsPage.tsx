@@ -1,8 +1,16 @@
 import React, { useMemo, useState } from 'react';
-import { ArrowUpDown, Eye, FolderPlus, Pencil, Plus, Power, Search, X } from 'lucide-react';
+import { ArrowUpDown, Download, Eye, FileSpreadsheet, FolderPlus, Pencil, Plus, Power, Search, Upload, X } from 'lucide-react';
+import * as XLSX from 'xlsx';
 import { useApp } from '../contexts/AppContext';
 import { DataTableShell } from '../components/DataTableShell';
-import { saveCategory, saveGroceryItem, toggleItemActive } from '../services/firestoreService';
+import { normalizeUnit } from '../services/documentExtractor';
+import {
+  bulkImportGroceryItems,
+  saveCategory,
+  saveGroceryItem,
+  toggleItemActive,
+  type BulkImportItemRow,
+} from '../services/firestoreService';
 import { ITEM_UNITS, type GroceryItem, type ItemUnit } from '../types/models';
 import { formatIndianDate, formatINR, formatQty } from '../utils/formatters';
 
@@ -32,6 +40,11 @@ export function GroceryItemsPage() {
   const [editingItem, setEditingItem] = useState<GroceryItem | null>(null);
   const [detailItem, setDetailItem] = useState<GroceryItem | null>(null);
   const [catModalOpen, setCatModalOpen] = useState(false);
+  const [excelModalOpen, setExcelModalOpen] = useState(false);
+  const [excelFileName, setExcelFileName] = useState('');
+  const [parsedRows, setParsedRows] = useState<BulkImportItemRow[]>([]);
+  const [duplicateMode, setDuplicateMode] = useState<'skip' | 'update'>('skip');
+  const [importingExcel, setImportingExcel] = useState(false);
   const [saving, setSaving] = useState(false);
 
   // Item form state
@@ -202,6 +215,157 @@ export function GroceryItemsPage() {
     }
   };
 
+  const handleDownloadSampleExcel = () => {
+    const sampleRows = [
+      {
+        'Item Code': 'GRC-101',
+        'Item Name': 'Kashmiri Saffron (Kesar)',
+        'Hindi Name': 'कश्मीरी केसर',
+        Category: 'Spices & Masalas',
+        Unit: 'g',
+        'Opening Stock': 50,
+        'Current Stock': 50,
+        'Minimum Stock': 20,
+        'Last Purchase Rate': 290,
+        'Market Rate': 310,
+        'Preferred Supplier': 'Royal Spice Traders',
+        Description: 'Grade A1 Mongra saffron strands',
+        Remarks: 'Store in airtight jar',
+      },
+      {
+        'Item Code': 'GRC-102',
+        'Item Name': 'Whole Cashews (W320)',
+        'Hindi Name': 'काजू',
+        Category: 'Spices & Masalas',
+        Unit: 'kg',
+        'Opening Stock': 15,
+        'Current Stock': 12,
+        'Minimum Stock': 5,
+        'Last Purchase Rate': 840,
+        'Market Rate': 860,
+        'Preferred Supplier': 'Royal Spice Traders',
+        Description: 'Whole ivory cashew kernels for gravy and desserts',
+        Remarks: '',
+      },
+    ];
+    const ws = XLSX.utils.json_to_sheet(sampleRows);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Grocery Items');
+    XLSX.writeFile(wb, 'hotel_grocery_items_template.xlsx');
+  };
+
+  const handleExcelFileSelected = async (file: File | null) => {
+    if (!file) return;
+    try {
+      const buffer = await file.arrayBuffer();
+      const workbook = XLSX.read(buffer, { type: 'array' });
+      const firstSheetName = workbook.SheetNames[0];
+      if (!firstSheetName) {
+        pushToast({ title: 'Empty workbook', description: 'No sheets found in the uploaded file.', variant: 'warning' });
+        return;
+      }
+      const sheet = workbook.Sheets[firstSheetName];
+      const rawRecords = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: '' });
+
+      const normalizeKey = (k: string) => k.toLowerCase().replace(/[^a-z0-9]/g, '');
+      const pickField = (rec: Record<string, unknown>, aliases: string[]): string => {
+        for (const [key, val] of Object.entries(rec)) {
+          if (aliases.includes(normalizeKey(key))) {
+            return String(val ?? '').trim();
+          }
+        }
+        return '';
+      };
+
+      const mapped: BulkImportItemRow[] = [];
+      for (const rec of rawRecords) {
+        const name = pickField(rec, ['itemname', 'name', 'groceryitem', 'item', 'productname']);
+        if (!name) continue;
+        const itemCode = pickField(rec, ['itemcode', 'itemid', 'code', 'sku', 'id']);
+        const nameHi = pickField(rec, ['hindiname', 'namehi', 'hindi']);
+        const categoryName = pickField(rec, ['category', 'categoryname', 'group']) || 'General Groceries';
+        const rawUnit = pickField(rec, ['unit', 'uom', 'measure']);
+        const openingStock = Math.max(0, Number(pickField(rec, ['openingstock', 'opening', 'openstock'])) || 0);
+        const currentStockRaw = pickField(rec, ['currentstock', 'stock', 'closingstock', 'qty', 'quantity', 'balance']);
+        const currentStock = currentStockRaw !== '' ? Math.max(0, Number(currentStockRaw) || 0) : openingStock;
+        const minimumStock = Math.max(0, Number(pickField(rec, ['minimumstock', 'minstock', 'reorderlevel', 'min'])) || 5);
+        const lastPurchaseRate = Math.max(0, Number(pickField(rec, ['lastpurchaserate', 'lastrate', 'purchaserate', 'rate', 'price', 'cost'])) || 0);
+        const marketRaw = pickField(rec, ['currentmarketrate', 'marketrate', 'mrp']);
+        const currentMarketRate = marketRaw !== '' ? Math.max(0, Number(marketRaw) || 0) : lastPurchaseRate;
+        const preferredSupplierName = pickField(rec, ['preferredsupplier', 'supplier', 'vendor', 'suppliername']);
+        const description = pickField(rec, ['description', 'desc', 'details']);
+        const remarks = pickField(rec, ['remarks', 'remark', 'notes', 'note']);
+
+        mapped.push({
+          itemCode,
+          name,
+          nameHi,
+          categoryName,
+          unit: normalizeUnit(rawUnit, 'kg'),
+          openingStock,
+          currentStock,
+          minimumStock,
+          lastPurchaseRate,
+          currentMarketRate,
+          preferredSupplierName,
+          description,
+          remarks,
+        });
+      }
+
+      if (mapped.length === 0) {
+        pushToast({
+          title: 'No valid item rows found',
+          description: 'Ensure the spreadsheet has an "Item Name" (or "Name") column with at least one row.',
+          variant: 'warning',
+        });
+        return;
+      }
+
+      setExcelFileName(file.name);
+      setParsedRows(mapped);
+    } catch (err) {
+      pushToast({
+        title: 'Failed to read spreadsheet',
+        description: err instanceof Error ? err.message : 'Invalid Excel or CSV file.',
+        variant: 'error',
+      });
+    }
+  };
+
+  const handleConfirmExcelImport = async () => {
+    if (!userProfile || parsedRows.length === 0) return;
+    setImportingExcel(true);
+    try {
+      const summary = await bulkImportGroceryItems(
+        userProfile,
+        parsedRows,
+        categories,
+        items,
+        suppliers,
+        duplicateMode
+      );
+      pushToast({
+        title: 'Excel item list imported',
+        description: `${summary.created} created, ${summary.updated} updated, ${summary.skipped} skipped${
+          summary.categoriesCreated > 0 ? ` · ${summary.categoriesCreated} new categories added` : ''
+        }.`,
+        variant: 'success',
+      });
+      setExcelModalOpen(false);
+      setParsedRows([]);
+      setExcelFileName('');
+    } catch (err) {
+      pushToast({
+        title: 'Excel import failed',
+        description: err instanceof Error ? err.message : 'Unable to save imported items.',
+        variant: 'error',
+      });
+    } finally {
+      setImportingExcel(false);
+    }
+  };
+
   return (
     <div className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -212,7 +376,19 @@ export function GroceryItemsPage() {
           </p>
         </div>
         {canEditMaster && (
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setParsedRows([]);
+                setExcelFileName('');
+                setExcelModalOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+            >
+              <FileSpreadsheet className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+              Upload Excel List
+            </button>
             <button
               type="button"
               onClick={() => setCatModalOpen(true)}
@@ -745,6 +921,167 @@ export function GroceryItemsPage() {
                   ))}
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Upload Excel Item List Modal */}
+      {excelModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 overflow-y-auto">
+          <div className="w-full max-w-4xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-5 my-8">
+            <div className="flex items-start justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
+              <div>
+                <h2 className="text-base font-semibold flex items-center gap-2 text-slate-900 dark:text-slate-100">
+                  <FileSpreadsheet className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                  Upload Excel / CSV Item List
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Import grocery items in bulk from an .xlsx, .xls, or .csv sheet. Missing categories are created automatically.
+                </p>
+              </div>
+              <button type="button" onClick={() => setExcelModalOpen(false)} className="text-slate-400 hover:text-slate-600">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800 rounded-lg p-3.5 text-xs">
+              <div className="flex flex-wrap items-center gap-3">
+                <label className="inline-flex items-center gap-2 px-3.5 py-2 bg-slate-900 dark:bg-amber-600 text-white font-medium rounded-lg cursor-pointer hover:opacity-90">
+                  <Upload className="w-3.5 h-3.5" />
+                  {excelFileName ? 'Choose Another File' : 'Select Excel / CSV File'}
+                  <input
+                    type="file"
+                    accept=".xlsx,.xls,.csv"
+                    onChange={(e) => void handleExcelFileSelected(e.target.files?.[0] || null)}
+                    className="hidden"
+                  />
+                </label>
+                {excelFileName && (
+                  <span className="font-mono text-slate-700 dark:text-slate-300">
+                    {excelFileName} ({parsedRows.length} rows)
+                  </span>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={handleDownloadSampleExcel}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Download Sample Template (.xlsx)
+              </button>
+            </div>
+
+            {parsedRows.length > 0 && (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <span className="text-slate-600 dark:text-slate-300">
+                    When an item code or item name already exists in master:
+                  </span>
+                  <div className="flex items-center p-0.5 bg-slate-100 dark:bg-slate-800 rounded-lg">
+                    <button
+                      type="button"
+                      onClick={() => setDuplicateMode('skip')}
+                      className={`px-3 py-1 rounded-md font-medium ${
+                        duplicateMode === 'skip'
+                          ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-100 shadow-xs'
+                          : 'text-slate-500'
+                      }`}
+                    >
+                      Skip Existing
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDuplicateMode('update')}
+                      className={`px-3 py-1 rounded-md font-medium ${
+                        duplicateMode === 'update'
+                          ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-100 shadow-xs'
+                          : 'text-slate-500'
+                      }`}
+                    >
+                      Update Existing
+                    </button>
+                  </div>
+                </div>
+
+                <div className="max-h-72 overflow-auto border border-slate-200 dark:border-slate-800 rounded-lg">
+                  <table className="w-full text-left text-xs">
+                    <thead className="sticky top-0 bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
+                      <tr>
+                        <th className="px-3 py-2 font-semibold">Code</th>
+                        <th className="px-3 py-2 font-semibold">Item Name</th>
+                        <th className="px-3 py-2 font-semibold">Category</th>
+                        <th className="px-3 py-2 font-semibold">Unit</th>
+                        <th className="px-3 py-2 font-semibold text-right">Stock</th>
+                        <th className="px-3 py-2 font-semibold text-right">Min</th>
+                        <th className="px-3 py-2 font-semibold text-right">Rate (₹)</th>
+                        <th className="px-3 py-2 font-semibold">Match</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                      {parsedRows.slice(0, 100).map((row, idx) => {
+                        const isExisting = items.some(
+                          (it) =>
+                            (row.itemCode && it.itemCode.toLowerCase() === row.itemCode.toLowerCase()) ||
+                            it.name.toLowerCase() === row.name.toLowerCase()
+                        );
+                        return (
+                          <tr key={idx}>
+                            <td className="px-3 py-2 font-mono text-slate-500">{row.itemCode || 'AUTO'}</td>
+                            <td className="px-3 py-2 font-medium text-slate-900 dark:text-slate-100">
+                              {row.name}
+                              {row.nameHi && <span className="block text-[10px] text-slate-400">{row.nameHi}</span>}
+                            </td>
+                            <td className="px-3 py-2 text-slate-600 dark:text-slate-300">{row.categoryName}</td>
+                            <td className="px-3 py-2 font-mono">{row.unit}</td>
+                            <td className="px-3 py-2 text-right font-mono tabular-nums">{formatQty(row.currentStock)}</td>
+                            <td className="px-3 py-2 text-right font-mono tabular-nums text-slate-500">{formatQty(row.minimumStock)}</td>
+                            <td className="px-3 py-2 text-right font-mono tabular-nums">{formatINR(row.lastPurchaseRate)}</td>
+                            <td className="px-3 py-2">
+                              <span
+                                className={`font-medium ${
+                                  isExisting
+                                    ? duplicateMode === 'update'
+                                      ? 'text-amber-600 dark:text-amber-400'
+                                      : 'text-slate-400'
+                                    : 'text-emerald-600 dark:text-emerald-400'
+                                }`}
+                              >
+                                {isExisting ? (duplicateMode === 'update' ? 'Update' : 'Skip') : 'New'}
+                              </span>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+                {parsedRows.length > 100 && (
+                  <p className="text-[11px] text-slate-500">
+                    Showing first 100 rows in preview; all {parsedRows.length} rows will be imported.
+                  </p>
+                )}
+              </>
+            )}
+
+            <div className="flex items-center justify-end gap-3 pt-2 border-t border-slate-200 dark:border-slate-800 text-xs">
+              <button
+                type="button"
+                onClick={() => setExcelModalOpen(false)}
+                className="px-4 py-2 rounded-lg bg-slate-100 dark:bg-slate-800 font-medium text-slate-700 dark:text-slate-300"
+              >
+                {t.common.cancel}
+              </button>
+              <button
+                type="button"
+                disabled={parsedRows.length === 0 || importingExcel}
+                onClick={() => void handleConfirmExcelImport()}
+                className="px-5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-medium disabled:opacity-50"
+              >
+                {importingExcel ? 'Importing...' : `Import ${parsedRows.length} Item${parsedRows.length === 1 ? '' : 's'}`}
+              </button>
+            </div>
           </div>
         </div>
       )}

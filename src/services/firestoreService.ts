@@ -383,6 +383,252 @@ export async function toggleItemActive(actor: UserProfile, item: GroceryItem): P
   }
 }
 
+export interface BulkImportItemRow {
+  itemCode: string;
+  name: string;
+  nameHi?: string;
+  categoryName: string;
+  unit: ItemUnit;
+  openingStock: number;
+  currentStock: number;
+  minimumStock: number;
+  lastPurchaseRate: number;
+  currentMarketRate: number;
+  preferredSupplierName?: string;
+  description?: string;
+  remarks?: string;
+}
+
+export async function bulkImportGroceryItems(
+  actor: UserProfile,
+  rows: BulkImportItemRow[],
+  existingCategories: Category[],
+  existingItems: GroceryItem[],
+  existingSuppliers: Supplier[],
+  duplicateMode: 'skip' | 'update'
+): Promise<{ created: number; updated: number; skipped: number; categoriesCreated: number }> {
+  if (rows.length === 0) {
+    return { created: 0, updated: 0, skipped: 0, categoriesCreated: 0 };
+  }
+
+  // 1. Resolve or create missing categories first (items rules require category doc to exist)
+  const categoryByName = new Map<string, { categoryId: string; name: string }>();
+  existingCategories.forEach((c) => {
+    categoryByName.set(c.name.trim().toLowerCase(), { categoryId: c.categoryId, name: c.name });
+  });
+
+  const missingCategoryNames = new Map<string, string>();
+  rows.forEach((r) => {
+    const catName = clampStr(r.categoryName || 'General Groceries', 80) || 'General Groceries';
+    const key = catName.toLowerCase();
+    if (!categoryByName.has(key) && !missingCategoryNames.has(key)) {
+      missingCategoryNames.set(key, catName);
+    }
+  });
+
+  let categoriesCreated = 0;
+  if (missingCategoryNames.size > 0) {
+    try {
+      const entries = Array.from(missingCategoryNames.entries());
+      for (let i = 0; i < entries.length; i += 200) {
+        const catBatch = writeBatch(db);
+        const chunk = entries.slice(i, i + 200);
+        chunk.forEach(([key, catName]) => {
+          const categoryId = generateId('cat');
+          catBatch.set(doc(db, 'categories', categoryId), {
+            categoryId,
+            hotelId: HOTEL_ID,
+            name: catName,
+            nameHi: '',
+            description: 'Auto-created during Excel item list import',
+            isActive: true,
+            createdBy: actor.uid,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          categoryByName.set(key, { categoryId, name: catName });
+          categoriesCreated += 1;
+        });
+        await catBatch.commit();
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, 'categories/bulk_import');
+    }
+  }
+
+  // 2. Lookup maps for existing items and suppliers
+  const itemByCode = new Map<string, GroceryItem>();
+  const itemByName = new Map<string, GroceryItem>();
+  existingItems.forEach((it) => {
+    itemByCode.set(it.itemCode.trim().toLowerCase(), it);
+    itemByName.set(it.name.trim().toLowerCase(), it);
+  });
+
+  const supplierByName = new Map<string, Supplier>();
+  existingSuppliers.forEach((s) => {
+    supplierByName.set(s.name.trim().toLowerCase(), s);
+  });
+
+  let created = 0;
+  let updated = 0;
+  let skipped = 0;
+  let nextSeq = existingItems.length + 1;
+
+  const ops: Array<{ type: 'create' | 'update'; itemId: string; payload: Record<string, unknown>; isLow: boolean; isOut: boolean; name: string; unit: ItemUnit; curr: number; min: number }> = [];
+
+  for (const row of rows) {
+    const cleanName = clampStr(row.name, 120);
+    if (!cleanName) {
+      skipped += 1;
+      continue;
+    }
+
+    const catKey = (clampStr(row.categoryName || 'General Groceries', 80) || 'General Groceries').toLowerCase();
+    const cat = categoryByName.get(catKey)!;
+
+    const rawCode = clampStr(row.itemCode, 40);
+    const existing =
+      (rawCode ? itemByCode.get(rawCode.toLowerCase()) : undefined) ||
+      itemByName.get(cleanName.toLowerCase());
+
+    const sup = row.preferredSupplierName
+      ? supplierByName.get(row.preferredSupplierName.trim().toLowerCase())
+      : undefined;
+
+    const opening = Math.max(0, round2(row.openingStock));
+    const current = Math.max(0, round2(row.currentStock));
+    const minimum = Math.max(0, round2(row.minimumStock));
+    const lastRate = Math.max(0, round2(row.lastPurchaseRate));
+    const marketRate = Math.max(0, round2(row.currentMarketRate || lastRate));
+
+    if (existing) {
+      if (duplicateMode === 'skip') {
+        skipped += 1;
+        continue;
+      }
+      ops.push({
+        type: 'update',
+        itemId: existing.itemId,
+        name: cleanName,
+        unit: row.unit,
+        curr: current,
+        min: minimum,
+        isLow: false,
+        isOut: false,
+        payload: {
+          itemCode: rawCode || existing.itemCode,
+          name: cleanName,
+          nameHi: clampStr(row.nameHi, 120),
+          categoryId: cat.categoryId,
+          categoryName: cat.name,
+          unit: row.unit,
+          openingStock: opening,
+          currentStock: current,
+          minimumStock: minimum,
+          lastPurchaseRate: lastRate,
+          currentMarketRate: marketRate,
+          preferredSupplierId: sup?.supplierId || existing.preferredSupplierId || '',
+          preferredSupplierName: sup?.name || clampStr(row.preferredSupplierName, 120) || existing.preferredSupplierName || '',
+          description: clampStr(row.description, 500),
+          remarks: clampStr(row.remarks, 500),
+          isActive: true,
+          updatedAt: serverTimestamp(),
+        },
+      });
+      updated += 1;
+    } else {
+      const itemId = generateId('itm');
+      const generatedCode = rawCode || `GRC-${String(nextSeq++).padStart(3, '0')}`;
+      const newDoc = {
+        itemId,
+        itemCode: generatedCode,
+        hotelId: HOTEL_ID,
+        name: cleanName,
+        nameHi: clampStr(row.nameHi, 120),
+        categoryId: cat.categoryId,
+        categoryName: cat.name,
+        unit: row.unit,
+        openingStock: opening,
+        currentStock: current,
+        minimumStock: minimum,
+        lastPurchaseRate: lastRate,
+        currentMarketRate: marketRate,
+        preferredSupplierId: sup?.supplierId || '',
+        preferredSupplierName: sup?.name || clampStr(row.preferredSupplierName, 120),
+        description: clampStr(row.description, 500),
+        remarks: clampStr(row.remarks, 500),
+        isActive: true,
+        createdBy: actor.uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      // Register in maps to prevent duplicate codes inside the same sheet
+      itemByCode.set(generatedCode.toLowerCase(), newDoc as unknown as GroceryItem);
+      itemByName.set(cleanName.toLowerCase(), newDoc as unknown as GroceryItem);
+
+      ops.push({
+        type: 'create',
+        itemId,
+        name: cleanName,
+        unit: row.unit,
+        curr: current,
+        min: minimum,
+        isLow: current > 0 && current <= minimum,
+        isOut: current === 0 && minimum > 0,
+        payload: newDoc,
+      });
+      created += 1;
+    }
+  }
+
+  if (ops.length === 0) {
+    return { created, updated, skipped, categoriesCreated };
+  }
+
+  try {
+    // Chunk safely at 150 items per batch (max ~300 ops + 1 audit log < 500 Firestore batch cap)
+    for (let i = 0; i < ops.length; i += 150) {
+      const batch = writeBatch(db);
+      const chunk = ops.slice(i, i + 150);
+      chunk.forEach((op) => {
+        const ref = doc(db, 'items', op.itemId);
+        if (op.type === 'create') {
+          batch.set(ref, op.payload);
+          if (op.isOut || op.isLow) {
+            addNotificationToBatch(
+              batch,
+              actor,
+              op.isOut ? 'out_of_stock' : 'low_stock',
+              op.isOut ? `Out of Stock: ${op.name}` : `Low Stock: ${op.name}`,
+              `Imported stock ${op.curr} ${op.unit} is at or below minimum (${op.min} ${op.unit}).`,
+              op.isOut ? 'critical' : 'warning',
+              'item',
+              op.itemId
+            );
+          }
+        } else {
+          batch.update(ref, op.payload);
+        }
+      });
+      if (i === 0) {
+        addAuditLogToBatch(
+          batch,
+          actor,
+          'BULK_IMPORT_ITEMS',
+          'items',
+          'excel_import',
+          `Excel import: ${created} created, ${updated} updated, ${skipped} skipped (${categoriesCreated} categories auto-created)`
+        );
+      }
+      await batch.commit();
+    }
+    return { created, updated, skipped, categoriesCreated };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'items/bulk_import');
+  }
+}
+
+
 // ============================================================================
 // Suppliers CRUD
 // ============================================================================

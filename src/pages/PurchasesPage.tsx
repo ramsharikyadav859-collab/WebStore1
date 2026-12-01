@@ -1,7 +1,9 @@
 import React, { useMemo, useState } from 'react';
-import { CheckCircle2, ExternalLink, FileUp, Plus, Trash2, X } from 'lucide-react';
+import { Camera, CheckCircle2, ExternalLink, FileUp, Plus, ReceiptText, Trash2, X } from 'lucide-react';
 import { useApp } from '../contexts/AppContext';
 import { DataTableShell } from '../components/DataTableShell';
+import { DocumentCaptureModal } from '../components/DocumentCaptureModal';
+import type { DocumentExtractionMode, ExtractedDocumentResult } from '../services/documentExtractor';
 import {
   confirmDraftPurchase,
   createPurchaseWithItems,
@@ -14,6 +16,7 @@ import { formatIndianDate, formatINR, getTodayISO, round2 } from '../utils/forma
 
 interface DraftLine {
   itemId: string;
+  detectedName?: string;
   quantity: string;
   rate: string;
   discountPct: string;
@@ -36,6 +39,7 @@ export function PurchasesPage() {
   } = useApp();
 
   const [modalOpen, setModalOpen] = useState(false);
+  const [captureMode, setCaptureMode] = useState<DocumentExtractionMode | null>(null);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'draft' | 'confirmed'>('all');
   const [page, setPage] = useState(1);
@@ -102,6 +106,63 @@ export function PurchasesPage() {
 
   const updateLine = (idx: number, patch: Partial<DraftLine>) => {
     setLines((prev) => prev.map((l, i) => (i === idx ? { ...l, ...patch } : l)));
+  };
+
+  const handleDocumentExtracted = (result: ExtractedDocumentResult, file: File) => {
+    const mode = captureMode;
+    setModalOpen(true);
+
+    if (result.supplierId) {
+      setSupplierId(result.supplierId);
+    }
+    if (result.invoiceNumber) {
+      setInvoiceNumber(result.invoiceNumber);
+    } else if (mode === 'requirement_list' && !invoiceNumber.trim()) {
+      setInvoiceNumber(`REQ-${getTodayISO().replace(/-/g, '')}`);
+    }
+    if (result.documentDate) {
+      setPurchaseDate(result.documentDate);
+    }
+
+    const noteParts: string[] = [];
+    if (!result.supplierId && result.supplierName) {
+      noteParts.push(`Vendor: ${result.supplierName}`);
+    }
+    if (result.department) {
+      noteParts.push(`Dept: ${result.department}`);
+    }
+    if (result.remarks) {
+      noteParts.push(result.remarks);
+    }
+    if (noteParts.length > 0) {
+      setRemarks(noteParts.join(' · ').slice(0, 480));
+    }
+
+    if (mode === 'bill') {
+      setInvoiceFile(file);
+    }
+
+    if (result.items.length > 0) {
+      setLines(
+        result.items.map((it) => ({
+          itemId: it.matchedItemId,
+          detectedName: it.rawName,
+          quantity: String(it.quantity),
+          rate: String(round2(it.rate)),
+          discountPct: String(it.discountPct),
+          gstPct: String(it.gstPct || (mode === 'requirement_list' ? 5 : 0)),
+          remarks: it.remarks,
+        }))
+      );
+    }
+
+    if (!result.supplierId && result.supplierName) {
+      pushToast({
+        title: 'Select supplier to complete entry',
+        description: `Detected "${result.supplierName}" on the document — choose the matching supplier from the dropdown.`,
+        variant: 'info',
+      });
+    }
   };
 
   const handleCreatePurchase = async (confirmImmediately: boolean) => {
@@ -204,14 +265,32 @@ export function PurchasesPage() {
           </p>
         </div>
         {canConfirmPurchase && (
-          <button
-            type="button"
-            onClick={() => setModalOpen(true)}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-slate-900 dark:bg-amber-600 text-white rounded-lg hover:opacity-90 whitespace-nowrap"
-          >
-            <Plus className="w-4 h-4" />
-            {t.purchases.newPurchase}
-          </button>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setCaptureMode('bill')}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+            >
+              <ReceiptText className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+              Upload / Scan Bill
+            </button>
+            <button
+              type="button"
+              onClick={() => setCaptureMode('requirement_list')}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+            >
+              <Camera className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+              Capture Requirement List
+            </button>
+            <button
+              type="button"
+              onClick={() => setModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-slate-900 dark:bg-amber-600 text-white rounded-lg hover:opacity-90 whitespace-nowrap"
+            >
+              <Plus className="w-4 h-4" />
+              {t.purchases.newPurchase}
+            </button>
+          </div>
         )}
       </div>
 
@@ -359,11 +438,29 @@ export function PurchasesPage() {
       {modalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 overflow-y-auto">
           <div className="w-full max-w-4xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-5 my-8">
-            <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-3">
               <h2 className="text-base font-semibold">{t.purchases.newPurchase}</h2>
-              <button type="button" onClick={() => setModalOpen(false)} className="text-slate-400 hover:text-slate-600">
-                <X className="w-5 h-5" />
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setCaptureMode('bill')}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg hover:border-amber-500"
+                >
+                  <ReceiptText className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                  Auto-Fill from Bill
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCaptureMode('requirement_list')}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg hover:border-emerald-500"
+                >
+                  <Camera className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                  Scan Requirement List
+                </button>
+                <button type="button" onClick={() => setModalOpen(false)} className="text-slate-400 hover:text-slate-600 ml-1">
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
@@ -450,7 +547,7 @@ export function PurchasesPage() {
                       const lineTotal = round2(taxable + gst);
                       return (
                         <tr key={idx}>
-                          <td className="px-2 py-2">
+                          <td className="px-2 py-2 min-w-[200px]">
                             <select
                               value={line.itemId}
                               onChange={(e) => {
@@ -460,7 +557,11 @@ export function PurchasesPage() {
                                   rate: found ? String(found.lastPurchaseRate || found.currentMarketRate) : '0',
                                 });
                               }}
-                              className="w-full px-2 py-1.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded"
+                              className={`w-full px-2 py-1.5 bg-slate-50 dark:bg-slate-800 border rounded ${
+                                !line.itemId && line.detectedName
+                                  ? 'border-amber-400 dark:border-amber-600'
+                                  : 'border-slate-200 dark:border-slate-700'
+                              }`}
                             >
                               <option value="">Select Item...</option>
                               {activeItems.map((it) => (
@@ -469,6 +570,15 @@ export function PurchasesPage() {
                                 </option>
                               ))}
                             </select>
+                            {line.detectedName && (
+                              <span
+                                className={`block text-[10px] mt-0.5 ${
+                                  line.itemId ? 'text-slate-400' : 'text-amber-600 dark:text-amber-400'
+                                }`}
+                              >
+                                Scanned: {line.detectedName}
+                              </span>
+                            )}
                           </td>
                           <td className="px-2 py-2">
                             <input
@@ -609,6 +719,23 @@ export function PurchasesPage() {
           </div>
         </div>
       )}
+
+      <DocumentCaptureModal
+        open={captureMode !== null}
+        mode={captureMode || 'bill'}
+        title={
+          captureMode === 'requirement_list'
+            ? 'Capture Kitchen Requirement List Image'
+            : 'Upload or Capture Supplier Bill'
+        }
+        subtitle={
+          captureMode === 'requirement_list'
+            ? 'Take a photo or upload a handwritten/printed requirement list to pre-fill items and quantities into New Purchase Entry.'
+            : 'Upload or photograph a supplier invoice/bill to automatically extract supplier, invoice number, items, quantities, and rates.'
+        }
+        onClose={() => setCaptureMode(null)}
+        onExtracted={handleDocumentExtracted}
+      />
     </div>
   );
 }
