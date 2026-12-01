@@ -216,10 +216,13 @@ async function handleExtractDocument(request: Request, env: WorkerEnv): Promise<
       return jsonResponse({ error: 'Invalid or expired session token. Please sign in again.' }, 401);
     }
 
-    const apiKey = env.GEMINI_API_KEY;
+    const apiKey = (env.GEMINI_API_KEY || '').trim();
     if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
       return jsonResponse(
-        { error: 'GEMINI_API_KEY secret is not configured in Cloudflare Workers environment.' },
+        {
+          error:
+            'GEMINI_API_KEY secret is not configured in Cloudflare Workers runtime. Add GEMINI_API_KEY under Worker Settings -> Variables and Secrets (not Build variables) and redeploy.',
+        },
         500
       );
     }
