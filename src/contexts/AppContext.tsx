@@ -12,8 +12,12 @@ import {
   type DailyStockEntry,
   type GroceryItem,
   type Hotel,
+  type Indent,
+  type IndentItem,
   type NoteEntry,
   type NotificationEntry,
+  type OrderList,
+  type OrderListItem,
   type PriceHistoryEntry,
   type Purchase,
   type PurchaseItem,
@@ -61,9 +65,15 @@ interface AppContextValue {
   notes: NoteEntry[];
   notifications: NotificationEntry[];
   auditLogs: AuditLog[];
+  indents: Indent[];
+  indentItems: IndentItem[];
+  orderLists: OrderList[];
+  orderListItems: OrderListItem[];
   // Permission flags
   isAdmin: boolean;
   isManagerOrAdmin: boolean;
+  canIssueStock: boolean;
+  isUserOnly: boolean;
   canEditMaster: boolean;
   canConfirmPurchase: boolean;
   canManageUsers: boolean;
@@ -105,6 +115,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [notes, setNotes] = useState<NoteEntry[]>([]);
   const [notifications, setNotifications] = useState<NotificationEntry[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
+  const [indents, setIndents] = useState<Indent[]>([]);
+  const [indentItems, setIndentItems] = useState<IndentItem[]>([]);
+  const [orderLists, setOrderLists] = useState<OrderList[]>([]);
+  const [orderListItems, setOrderListItems] = useState<OrderListItem[]>([]);
 
   const pushToast = useCallback((toast: Omit<ToastMessage, 'id'>) => {
     const id = `tst_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -197,6 +211,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setNotes([]);
       setNotifications([]);
       setAuditLogs([]);
+      setIndents([]);
+      setIndentItems([]);
+      setOrderLists([]);
+      setOrderListItems([]);
       return;
     }
 
@@ -249,6 +267,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     subscribeCol<NoteEntry>('notes', setNotes, byTimeDesc);
     subscribeCol<NotificationEntry>('notifications', setNotifications, byTimeDesc);
     subscribeCol<AuditLog>('auditLogs', setAuditLogs, byTimeDesc);
+    subscribeCol<Indent>('indents', setIndents, byTimeDesc);
+    subscribeCol<IndentItem>('indentItems', setIndentItems, byTimeDesc);
+
+    if (userProfile.role === 'admin' || userProfile.role === 'manager' || userProfile.role === 'storekeeper') {
+      subscribeCol<OrderList>('orderLists', setOrderLists, byTimeDesc);
+      subscribeCol<OrderListItem>('orderListItems', setOrderListItems, (a, b) =>
+        a.itemName.localeCompare(b.itemName)
+      );
+    } else {
+      setOrderLists([]);
+      setOrderListItems([]);
+    }
 
     // Users list: bootstrapped admin can list all users; others see self
     if (authUser.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()) {
@@ -303,6 +333,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const isAdmin = userProfile?.role === 'admin' && userProfile?.status === 'active';
   const isManagerOrAdmin =
     (userProfile?.role === 'admin' || userProfile?.role === 'manager') && userProfile?.status === 'active';
+  const canIssueStock =
+    (userProfile?.role === 'admin' || userProfile?.role === 'manager' || userProfile?.role === 'storekeeper') &&
+    userProfile?.status === 'active';
+  const isUserOnly = userProfile?.role === 'user' && userProfile?.status === 'active';
 
   const value = useMemo<AppContextValue>(
     () => ({
@@ -335,8 +369,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       notes,
       notifications,
       auditLogs,
+      indents,
+      indentItems,
+      orderLists,
+      orderListItems,
       isAdmin,
       isManagerOrAdmin,
+      canIssueStock,
+      isUserOnly,
       canEditMaster: isManagerOrAdmin,
       canConfirmPurchase: isManagerOrAdmin,
       canManageUsers: isAdmin,
@@ -370,8 +410,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       notes,
       notifications,
       auditLogs,
+      indents,
+      indentItems,
+      orderLists,
+      orderListItems,
       isAdmin,
       isManagerOrAdmin,
+      canIssueStock,
+      isUserOnly,
     ]
   );
 

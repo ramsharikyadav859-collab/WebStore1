@@ -1,18 +1,24 @@
 import { useMemo } from 'react';
-import { Link } from 'react-router-dom';
-import { AlertTriangle, Check, PackageX } from 'lucide-react';
+import { Link, useNavigate } from 'react-router-dom';
+import { AlertTriangle, Check, PackageX, ShoppingBag, ShoppingCart } from 'lucide-react';
 import { useApp } from '../contexts/AppContext';
 import { markAllNotificationsRead, markNotificationRead } from '../services/firestoreService';
-import { formatIndianDateTime, formatINR, formatQty } from '../utils/formatters';
+import { formatIndianDateTime, formatINR, formatQty, round2 } from '../utils/formatters';
 
 export function LowStockAlertsPage() {
-  const { items, notifications, t } = useApp();
+  const { items, notifications, canIssueStock, canConfirmPurchase, t } = useApp();
+  const navigate = useNavigate();
 
   const alertItems = useMemo(() => {
     return items
       .filter((i) => i.isActive && i.currentStock <= i.minimumStock)
       .sort((a, b) => a.currentStock - b.currentStock);
   }, [items]);
+
+  const outOfStockItems = useMemo(
+    () => alertItems.filter((i) => i.currentStock <= 0),
+    [alertItems]
+  );
 
   const unreadIds = useMemo(
     () => notifications.filter((n) => !n.isRead).map((n) => n.notificationId),
@@ -31,19 +37,64 @@ export function LowStockAlertsPage() {
             Items at or below minimum threshold requiring immediate store replenishment.
           </p>
         </div>
-        <div className="flex items-center gap-2">
-          <Link
-            to="/stock-in"
-            className="px-4 py-2 text-xs font-medium bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg"
-          >
-            Record Stock In
-          </Link>
-          <Link
-            to="/purchases"
-            className="px-4 py-2 text-xs font-medium bg-slate-900 dark:bg-amber-600 text-white rounded-lg"
-          >
-            Create Purchase Order
-          </Link>
+        <div className="flex flex-wrap items-center gap-2">
+          {canIssueStock && (
+            <Link
+              to="/stock-in"
+              className="px-3.5 py-2 text-xs font-medium bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg"
+            >
+              Record Stock In
+            </Link>
+          )}
+          {canIssueStock && alertItems.length > 0 && (
+            <button
+              type="button"
+              onClick={() =>
+                navigate('/order-lists', {
+                  state: {
+                    title: 'Low & Out-of-Stock Replenishment List',
+                    prefillItems: alertItems.map((it) => ({
+                      itemId: it.itemId,
+                      orderQty: Math.max(1, round2(it.minimumStock - it.currentStock || 10)),
+                    })),
+                  },
+                })
+              }
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800 rounded-lg"
+            >
+              <ShoppingBag className="w-3.5 h-3.5" />
+              Prepare Order List ({alertItems.length})
+            </button>
+          )}
+          {canConfirmPurchase && outOfStockItems.length > 0 && (
+            <button
+              type="button"
+              onClick={() =>
+                navigate('/purchases', {
+                  state: {
+                    remarks: 'Immediate procurement for out-of-stock grocery items',
+                    prefillLines: outOfStockItems.map((it) => ({
+                      itemId: it.itemId,
+                      quantity: Math.max(1, round2(it.minimumStock || 10)),
+                      rate: it.lastPurchaseRate || it.currentMarketRate,
+                    })),
+                  },
+                })
+              }
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-red-600 hover:bg-red-700 text-white rounded-lg"
+            >
+              <ShoppingCart className="w-3.5 h-3.5" />
+              Purchase Out-of-Stock ({outOfStockItems.length})
+            </button>
+          )}
+          {canConfirmPurchase && (
+            <Link
+              to="/purchases"
+              className="px-4 py-2 text-xs font-medium bg-slate-900 dark:bg-amber-600 text-white rounded-lg"
+            >
+              Create Purchase Order
+            </Link>
+          )}
         </div>
       </div>
 

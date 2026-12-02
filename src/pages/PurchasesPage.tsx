@@ -1,5 +1,6 @@
-import React, { useMemo, useState } from 'react';
-import { Camera, CheckCircle2, ExternalLink, FileUp, Plus, ReceiptText, Trash2, X } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { Camera, CheckCircle2, ExternalLink, FileUp, PackageX, Plus, ReceiptText, Trash2, X } from 'lucide-react';
 import { useApp } from '../contexts/AppContext';
 import { DataTableShell } from '../components/DataTableShell';
 import { DocumentCaptureModal } from '../components/DocumentCaptureModal';
@@ -7,6 +8,7 @@ import type { DocumentExtractionMode, ExtractedDocumentResult } from '../service
 import {
   confirmDraftPurchase,
   createPurchaseWithItems,
+  updateOrderListStatus,
   updatePurchasePayment,
   uploadPurchaseInvoiceFile,
   type PurchaseLineInput,
@@ -32,11 +34,15 @@ export function PurchasesPage() {
     items,
     purchases,
     purchaseItems,
+    orderLists,
     dataLoading,
     canConfirmPurchase,
     t,
     pushToast,
   } = useApp();
+
+  const location = useLocation();
+  const navigate = useNavigate();
 
   const [modalOpen, setModalOpen] = useState(false);
   const [captureMode, setCaptureMode] = useState<DocumentExtractionMode | null>(null);
@@ -44,6 +50,7 @@ export function PurchasesPage() {
   const [statusFilter, setStatusFilter] = useState<'all' | 'draft' | 'confirmed'>('all');
   const [page, setPage] = useState(1);
   const [submitting, setSubmitting] = useState(false);
+  const [linkedOrderListId, setLinkedOrderListId] = useState<string>('');
 
   // Purchase form
   const [supplierId, setSupplierId] = useState('');
@@ -58,6 +65,40 @@ export function PurchasesPage() {
 
   const activeSuppliers = useMemo(() => suppliers.filter((s) => s.isActive), [suppliers]);
   const activeItems = useMemo(() => items.filter((i) => i.isActive), [items]);
+  const outOfStockItems = useMemo(() => activeItems.filter((i) => i.currentStock <= 0), [activeItems]);
+
+  useEffect(() => {
+    const state = location.state as {
+      orderListId?: string;
+      supplierId?: string;
+      remarks?: string;
+      prefillLines?: Array<{ itemId: string; quantity: number; rate?: number; remarks?: string }>;
+    } | null;
+
+    if (state && state.prefillLines && state.prefillLines.length > 0 && canConfirmPurchase) {
+      setModalOpen(true);
+      if (state.orderListId) setLinkedOrderListId(state.orderListId);
+      if (state.supplierId) setSupplierId(state.supplierId);
+      if (state.remarks) setRemarks(state.remarks.slice(0, 480));
+      if (!invoiceNumber.trim()) {
+        setInvoiceNumber(`PO-${getTodayISO().replace(/-/g, '')}`);
+      }
+      setLines(
+        state.prefillLines.map((pl) => {
+          const matched = activeItems.find((i) => i.itemId === pl.itemId);
+          return {
+            itemId: pl.itemId,
+            quantity: String(Math.max(0.01, round2(pl.quantity))),
+            rate: String(round2(pl.rate ?? (matched?.lastPurchaseRate || matched?.currentMarketRate || 0))),
+            discountPct: '0',
+            gstPct: '5',
+            remarks: pl.remarks || '',
+          };
+        })
+      );
+      navigate(location.pathname, { replace: true, state: null });
+    }
+  }, [location.state, location.pathname, navigate, canConfirmPurchase, activeItems, invoiceNumber]);
 
   const filteredPurchases = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -223,12 +264,20 @@ export function PurchasesPage() {
         priceHikeThresholdPct: hotel?.priceHikeThresholdPct ?? 5,
       });
 
+      if (confirmImmediately && linkedOrderListId) {
+        const linked = orderLists.find((o) => o.orderListId === linkedOrderListId);
+        if (linked && (linked.status === 'pending_manager' || linked.status === 'ordered')) {
+          await updateOrderListStatus(userProfile, linked, 'purchased', { targetSupplier: supplier });
+        }
+      }
+
       pushToast({
         title: confirmImmediately ? 'Purchase confirmed & stock updated' : 'Purchase saved as draft',
         description: `Invoice ${invoiceNumber} (${formatINR(totals.total)})`,
         variant: 'success',
       });
       setModalOpen(false);
+      setLinkedOrderListId('');
       setInvoiceNumber('');
       setRemarks('');
       setInvoiceFile(null);
@@ -440,7 +489,33 @@ export function PurchasesPage() {
           <div className="w-full max-w-4xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-5 my-8">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-3">
               <h2 className="text-base font-semibold">{t.purchases.newPurchase}</h2>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {outOfStockItems.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLines(
+                        outOfStockItems.map((it) => ({
+                          itemId: it.itemId,
+                          quantity: String(Math.max(1, round2(it.minimumStock || 10))),
+                          rate: String(round2(it.lastPurchaseRate || it.currentMarketRate)),
+                          discountPct: '0',
+                          gstPct: '5',
+                          remarks: 'Out-of-stock replenishment',
+                        }))
+                      );
+                      if (!remarks) setRemarks('Out-of-stock emergency replenishment');
+                      pushToast({
+                        title: `Loaded ${outOfStockItems.length} out-of-stock item(s)`,
+                        variant: 'info',
+                      });
+                    }}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 rounded-lg hover:opacity-90"
+                  >
+                    <PackageX className="w-3.5 h-3.5" />
+                    Load Out-of-Stock ({outOfStockItems.length})
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setCaptureMode('bill')}

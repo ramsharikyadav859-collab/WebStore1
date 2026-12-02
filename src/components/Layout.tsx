@@ -8,6 +8,7 @@ import {
   Bell,
   BookOpen,
   Building2,
+  ClipboardCheck,
   ClipboardList,
   FileText,
   LayoutDashboard,
@@ -18,6 +19,7 @@ import {
   Scale,
   Search,
   Settings,
+  ShoppingBag,
   ShoppingCart,
   StickyNote,
   Sun,
@@ -40,6 +42,8 @@ export function Layout({ children }: { children: React.ReactNode }) {
     purchases,
     notes,
     notifications,
+    indents,
+    orderLists,
     signOut,
     theme,
     toggleTheme,
@@ -47,6 +51,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
     setLanguage,
     t,
     isAdmin,
+    canIssueStock,
   } = useApp();
 
   const navigate = useNavigate();
@@ -64,6 +69,16 @@ export function Layout({ children }: { children: React.ReactNode }) {
   const lowStockCount = useMemo(
     () => items.filter((i) => i.isActive && i.currentStock <= i.minimumStock).length,
     [items]
+  );
+
+  const openIndentCount = useMemo(
+    () => indents.filter((i) => i.status === 'pending' || i.status === 'partial').length,
+    [indents]
+  );
+
+  const pendingOrderListCount = useMemo(
+    () => orderLists.filter((o) => o.status === 'pending_manager').length,
+    [orderLists]
   );
 
   const searchResults = useMemo(() => {
@@ -98,9 +113,15 @@ export function Layout({ children }: { children: React.ReactNode }) {
   const navItems = [
     { to: '/', label: t.nav.dashboard, icon: LayoutDashboard },
     { to: '/items', label: t.nav.items, icon: Package },
-    { to: '/stock-in', label: t.nav.stockIn, icon: ArrowDownToLine },
-    { to: '/stock-out', label: t.nav.stockOut, icon: ArrowUpFromLine },
-    { to: '/daily-register', label: t.nav.dailyRegister, icon: ClipboardList },
+    { to: '/indents', label: t.nav.indents, icon: ClipboardCheck, count: openIndentCount },
+    ...(canIssueStock
+      ? [
+          { to: '/stock-in', label: t.nav.stockIn, icon: ArrowDownToLine },
+          { to: '/stock-out', label: t.nav.stockOut, icon: ArrowUpFromLine },
+          { to: '/daily-register', label: t.nav.dailyRegister, icon: ClipboardList },
+          { to: '/order-lists', label: t.nav.orderLists, icon: ShoppingBag, count: pendingOrderListCount },
+        ]
+      : []),
     { to: '/purchases', label: t.nav.purchases, icon: ShoppingCart },
     { to: '/suppliers', label: t.nav.suppliers, icon: Building2 },
     { to: '/price-comparison', label: t.nav.priceComparison, icon: Scale },
@@ -347,6 +368,8 @@ export function Layout({ children }: { children: React.ReactNode }) {
                             if (n.type === 'low_stock' || n.type === 'out_of_stock') navigate('/alerts');
                             else if (n.type === 'price_hike') navigate('/price-history');
                             else if (n.type === 'purchase_confirmed') navigate('/purchases');
+                            else if (n.type === 'indent_request') navigate('/indents');
+                            else if (n.type === 'order_list') navigate('/order-lists');
                           }}
                           className={`px-4 py-3 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/70 transition-colors ${
                             !n.isRead ? 'bg-amber-50/40 dark:bg-amber-950/20' : ''

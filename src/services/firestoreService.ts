@@ -21,9 +21,15 @@ import {
   type FollowUpStatus,
   type GroceryItem,
   type Hotel,
+  type Indent,
+  type IndentItem,
+  type IndentPriority,
   type ItemUnit,
   type NoteEntityType,
   type NotePriority,
+  type OrderList,
+  type OrderListItem,
+  type OrderListStatus,
   type PaymentStatus,
   type PriceHistoryEntry,
   type Purchase,
@@ -71,7 +77,15 @@ function addAuditLogToBatch(
 function addNotificationToBatch(
   batch: WriteBatch,
   actor: UserProfile,
-  type: 'low_stock' | 'out_of_stock' | 'price_hike' | 'purchase_confirmed' | 'daily_closing' | 'system',
+  type:
+    | 'low_stock'
+    | 'out_of_stock'
+    | 'price_hike'
+    | 'purchase_confirmed'
+    | 'daily_closing'
+    | 'indent_request'
+    | 'order_list'
+    | 'system',
   title: string,
   message: string,
   severity: 'info' | 'warning' | 'critical',
@@ -1922,5 +1936,504 @@ export async function seedStarterCatalog(actor: UserProfile): Promise<void> {
     await batch.commit();
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, 'starter_catalog');
+  }
+}
+
+// ============================================================================
+// User Requirement Indents & Storekeeper Issuing
+// ============================================================================
+export async function createIndentWithItems(
+  actor: UserProfile,
+  input: {
+    department: string;
+    neededDate: string;
+    priority: IndentPriority;
+    remarks?: string;
+    lines: Array<{ item: GroceryItem; requestedQty: number; remarks?: string }>;
+  }
+): Promise<string> {
+  const validLines = input.lines
+    .map((l) => ({ ...l, qty: round2(l.requestedQty) }))
+    .filter((l) => l.qty > 0);
+  if (validLines.length === 0) {
+    throw new Error('Add at least one item with quantity greater than zero.');
+  }
+
+  const indentId = generateId('ind');
+  const datePart = (input.neededDate || getTodayISO()).replace(/-/g, '').slice(2);
+  const randPart = Math.random().toString(36).slice(2, 6).toUpperCase();
+  const indentNumber = `IND-${datePart}-${randPart}`;
+
+  try {
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'indents', indentId), {
+      indentId,
+      hotelId: HOTEL_ID,
+      indentNumber,
+      department: clampStr(input.department, 80) || 'Main Kitchen',
+      neededDate: input.neededDate || getTodayISO(),
+      priority: input.priority,
+      status: 'pending',
+      itemCount: validLines.length,
+      remarks: clampStr(input.remarks, 500),
+      requestedBy: actor.uid,
+      requestedByName: clampStr(actor.displayName, 100) || actor.email,
+      issuedBy: '',
+      issuedByName: '',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    validLines.forEach((line) => {
+      const indentItemId = generateId('indi');
+      batch.set(doc(db, 'indentItems', indentItemId), {
+        indentItemId,
+        hotelId: HOTEL_ID,
+        indentId,
+        itemId: line.item.itemId,
+        itemName: clampStr(line.item.name, 120),
+        unit: line.item.unit,
+        requestedQty: line.qty,
+        issuedQty: 0,
+        remarks: clampStr(line.remarks, 300),
+        createdBy: actor.uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    });
+
+    addNotificationToBatch(
+      batch,
+      actor,
+      'indent_request',
+      `${input.priority === 'urgent' ? 'Urgent ' : ''}Requirement Indent: ${indentNumber}`,
+      `${actor.displayName || actor.email} (${input.department}) requested ${validLines.length} item(s) for ${input.neededDate}.`,
+      input.priority === 'urgent' ? 'warning' : 'info',
+      'indent',
+      indentId
+    );
+
+    addAuditLogToBatch(
+      batch,
+      actor,
+      'CREATE_INDENT',
+      'indents',
+      indentId,
+      `Submitted requirement indent ${indentNumber} (${validLines.length} items) for ${input.department}`
+    );
+
+    await batch.commit();
+    return indentId;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `indents/${indentId}`);
+  }
+}
+
+export async function issueIndentItems(
+  actor: UserProfile,
+  indent: Indent,
+  allIndentLines: IndentItem[],
+  issueRequests: Array<{ indentItem: IndentItem; issueNowQty: number; remarks?: string }>,
+  transactionDate: string,
+  remarks?: string
+): Promise<{ nextStatus: 'partial' | 'issued'; issuedCount: number }> {
+  const toIssue = issueRequests
+    .map((r) => ({ ...r, qty: round2(r.issueNowQty) }))
+    .filter((r) => r.qty > 0);
+  if (toIssue.length === 0) {
+    throw new Error('Enter an issue quantity greater than zero for at least one available item.');
+  }
+
+  let nextStatus: 'partial' | 'issued' = 'partial';
+
+  try {
+    await runTransaction(db, async (transaction) => {
+      // 1. All reads first
+      const indentSnap = await transaction.get(doc(db, 'indents', indent.indentId));
+      if (!indentSnap.exists()) throw new Error('Indent not found.');
+      const currentIndent = indentSnap.data() as Indent;
+      if (currentIndent.status === 'issued' || currentIndent.status === 'rejected') {
+        throw new Error(`Indent ${currentIndent.indentNumber} is already ${currentIndent.status}.`);
+      }
+
+      const itemSnaps = await Promise.all(
+        toIssue.map((r) => transaction.get(doc(db, 'items', r.indentItem.itemId)))
+      );
+      const indentItemSnaps = await Promise.all(
+        allIndentLines.map((l) => transaction.get(doc(db, 'indentItems', l.indentItemId)))
+      );
+      const dailySnaps = await Promise.all(
+        toIssue.map((r) => transaction.get(doc(db, 'dailyStock', `${transactionDate}_${r.indentItem.itemId}`)))
+      );
+
+      // Build map of updated issuedQty for every line on this indent
+      const updatedIssuedByLineId = new Map<string, number>();
+      allIndentLines.forEach((l, idx) => {
+        const snap = indentItemSnaps[idx];
+        const currentIssued = snap.exists() ? round2((snap.data() as IndentItem).issuedQty) : round2(l.issuedQty);
+        updatedIssuedByLineId.set(l.indentItemId, currentIssued);
+      });
+
+      const issuedSummaryParts: string[] = [];
+
+      // 2. Validate & write each issued line
+      toIssue.forEach((req, idx) => {
+        const itemSnap = itemSnaps[idx];
+        if (!itemSnap.exists()) {
+          throw new Error(`Grocery item ${req.indentItem.itemName} not found.`);
+        }
+        const item = itemSnap.data() as GroceryItem;
+        const currentIssued = updatedIssuedByLineId.get(req.indentItem.indentItemId) ?? 0;
+        const remaining = round2(req.indentItem.requestedQty - currentIssued);
+        if (req.qty > remaining + 0.0001) {
+          throw new Error(
+            `Cannot issue ${req.qty} ${item.unit} for ${item.name}; only ${Math.max(0, remaining)} ${item.unit} remaining on indent.`
+          );
+        }
+
+        const prevStock = round2(item.currentStock);
+        const nextStock = round2(prevStock - req.qty);
+        if (nextStock < 0) {
+          throw new Error(`Insufficient stock for ${item.name}. Available: ${prevStock} ${item.unit}`);
+        }
+
+        const nextLineIssued = Math.min(req.indentItem.requestedQty, round2(currentIssued + req.qty));
+        updatedIssuedByLineId.set(req.indentItem.indentItemId, nextLineIssued);
+
+        const rate = round2(item.lastPurchaseRate || item.currentMarketRate);
+        const totalValue = round2(req.qty * rate);
+
+        transaction.update(doc(db, 'items', item.itemId), {
+          currentStock: nextStock,
+          updatedAt: serverTimestamp(),
+        });
+
+        transaction.update(doc(db, 'indentItems', req.indentItem.indentItemId), {
+          issuedQty: nextLineIssued,
+          remarks: clampStr(req.remarks ?? req.indentItem.remarks, 300),
+          updatedAt: serverTimestamp(),
+        });
+
+        const txId = generateId('tx');
+        transaction.set(doc(db, 'stockTransactions', txId), {
+          transactionId: txId,
+          hotelId: HOTEL_ID,
+          itemId: item.itemId,
+          itemName: item.name,
+          unit: item.unit,
+          type: 'stock_out',
+          quantity: req.qty,
+          previousStock: prevStock,
+          newStock: nextStock,
+          unitRate: rate,
+          totalValue,
+          transactionDate,
+          referenceType: 'indent',
+          referenceId: indent.indentId,
+          department: clampStr(indent.department, 80) || 'Main Kitchen',
+          remarks: clampStr(remarks || `Issued against Indent ${indent.indentNumber}`, 500),
+          createdBy: actor.uid,
+          createdByName: clampStr(actor.displayName, 100) || actor.email,
+          createdAt: serverTimestamp(),
+        });
+
+        // Daily stock sync
+        const dailyId = `${transactionDate}_${item.itemId}`;
+        const dailyRef = doc(db, 'dailyStock', dailyId);
+        const dSnap = dailySnaps[idx];
+        if (!dSnap.exists()) {
+          const closing = Math.max(0, round2(prevStock - req.qty));
+          transaction.set(dailyRef, {
+            dailyStockId: dailyId,
+            hotelId: HOTEL_ID,
+            date: transactionDate,
+            itemId: item.itemId,
+            itemName: item.name,
+            categoryName: item.categoryName,
+            unit: item.unit,
+            openingStock: prevStock,
+            received: 0,
+            purchased: 0,
+            consumed: req.qty,
+            wastage: 0,
+            closingStock: closing,
+            remarks: clampStr(`Indent ${indent.indentNumber}`, 500),
+            isConfirmed: false,
+            confirmedBy: '',
+            confirmedByName: '',
+            staffId: actor.uid,
+            staffName: clampStr(actor.displayName, 100) || actor.email,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          const dData = dSnap.data() as DailyStockEntry;
+          if (!dData.isConfirmed) {
+            const consumed = round2(dData.consumed + req.qty);
+            const closing = Math.max(0, round2(dData.openingStock + dData.received + dData.purchased - consumed - dData.wastage));
+            transaction.update(dailyRef, {
+              consumed,
+              closingStock: closing,
+              staffId: actor.uid,
+              staffName: clampStr(actor.displayName, 100) || actor.email,
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+
+        if (nextStock <= item.minimumStock) {
+          const ntfId = generateId('ntf');
+          transaction.set(doc(db, 'notifications', ntfId), {
+            notificationId: ntfId,
+            hotelId: HOTEL_ID,
+            type: nextStock === 0 ? 'out_of_stock' : 'low_stock',
+            title: nextStock === 0 ? `Out of Stock: ${item.name}` : `Low Stock Alert: ${item.name}`,
+            message: `Stock is now ${nextStock} ${item.unit} after issuing Indent ${indent.indentNumber}.`,
+            severity: nextStock === 0 ? 'critical' : 'warning',
+            entityType: 'item',
+            entityId: item.itemId,
+            isRead: false,
+            createdBy: actor.uid,
+            createdAt: serverTimestamp(),
+          });
+        }
+
+        issuedSummaryParts.push(`${item.name} (${req.qty} ${item.unit})`);
+      });
+
+      const allComplete = allIndentLines.every((l) => {
+        const issuedVal = updatedIssuedByLineId.get(l.indentItemId) ?? l.issuedQty;
+        return issuedVal + 0.0001 >= l.requestedQty;
+      });
+      nextStatus = allComplete ? 'issued' : 'partial';
+
+      transaction.update(doc(db, 'indents', indent.indentId), {
+        status: nextStatus,
+        issuedBy: actor.uid,
+        issuedByName: clampStr(actor.displayName, 100) || actor.email,
+        remarks: clampStr(remarks ?? indent.remarks, 500),
+        updatedAt: serverTimestamp(),
+      });
+
+      const logId = generateId('log');
+      transaction.set(doc(db, 'auditLogs', logId), {
+        logId,
+        hotelId: HOTEL_ID,
+        action: 'ISSUE_INDENT',
+        entityType: 'indents',
+        entityId: indent.indentId,
+        summary: `Issued (${nextStatus}) for ${indent.indentNumber}: ${issuedSummaryParts.join(', ')}`,
+        actorUid: actor.uid,
+        actorName: clampStr(actor.displayName, 100) || actor.email,
+        actorRole: actor.role,
+        createdAt: serverTimestamp(),
+      });
+    });
+
+    return { nextStatus, issuedCount: toIssue.length };
+  } catch (err) {
+    if (
+      err instanceof Error &&
+      (err.message.includes('Insufficient stock') ||
+        err.message.includes('Cannot issue') ||
+        err.message.includes('already'))
+    ) {
+      throw err;
+    }
+    handleFirestoreError(err, OperationType.UPDATE, `indents/${indent.indentId}`);
+  }
+}
+
+export async function rejectIndent(actor: UserProfile, indent: Indent, reason: string): Promise<void> {
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'indents', indent.indentId), {
+      status: 'rejected',
+      issuedBy: actor.uid,
+      issuedByName: clampStr(actor.displayName, 100) || actor.email,
+      remarks: clampStr(reason || 'Rejected by storekeeper', 500),
+      updatedAt: serverTimestamp(),
+    });
+    addAuditLogToBatch(
+      batch,
+      actor,
+      'REJECT_INDENT',
+      'indents',
+      indent.indentId,
+      `Rejected indent ${indent.indentNumber}: ${reason || 'N/A'}`
+    );
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `indents/${indent.indentId}`);
+  }
+}
+
+// ============================================================================
+// Vendor Order Lists (Storekeeper Prepares -> Manager WhatsApp Dispatch)
+// ============================================================================
+export async function createOrderListWithItems(
+  actor: UserProfile,
+  input: {
+    title: string;
+    neededDate: string;
+    targetSupplier?: Supplier | null;
+    remarks?: string;
+    lines: Array<{
+      item: GroceryItem;
+      orderQty: number;
+      remarks?: string;
+    }>;
+  }
+): Promise<string> {
+  const validLines = input.lines
+    .map((l) => ({ ...l, qty: round2(l.orderQty) }))
+    .filter((l) => l.qty > 0);
+  if (validLines.length === 0) {
+    throw new Error('Select at least one item with order quantity greater than zero.');
+  }
+
+  const orderListId = generateId('ord');
+  const datePart = (input.neededDate || getTodayISO()).replace(/-/g, '').slice(2);
+  const randPart = Math.random().toString(36).slice(2, 6).toUpperCase();
+  const orderNumber = `ORD-${datePart}-${randPart}`;
+
+  try {
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'orderLists', orderListId), {
+      orderListId,
+      hotelId: HOTEL_ID,
+      orderNumber,
+      title: clampStr(input.title, 120) || `Grocery Order ${orderNumber}`,
+      neededDate: input.neededDate || getTodayISO(),
+      status: 'pending_manager',
+      itemCount: validLines.length,
+      targetSupplierId: clampStr(input.targetSupplier?.supplierId, 128),
+      targetSupplierName: clampStr(input.targetSupplier?.name, 120),
+      remarks: clampStr(input.remarks, 500),
+      createdBy: actor.uid,
+      createdByName: clampStr(actor.displayName, 100) || actor.email,
+      orderedBy: '',
+      orderedByName: '',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    validLines.forEach((line) => {
+      const orderListItemId = generateId('ordi');
+      batch.set(doc(db, 'orderListItems', orderListItemId), {
+        orderListItemId,
+        hotelId: HOTEL_ID,
+        orderListId,
+        itemId: line.item.itemId,
+        itemName: clampStr(line.item.name, 120),
+        categoryName: clampStr(line.item.categoryName, 80) || 'General',
+        unit: line.item.unit,
+        currentStockAtOrder: Math.max(0, round2(line.item.currentStock)),
+        orderQty: line.qty,
+        preferredSupplierId: clampStr(line.item.preferredSupplierId, 128),
+        preferredSupplierName: clampStr(line.item.preferredSupplierName, 120),
+        estimatedRate: Math.max(0, round2(line.item.lastPurchaseRate || line.item.currentMarketRate)),
+        remarks: clampStr(line.remarks, 300),
+        createdBy: actor.uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    });
+
+    addNotificationToBatch(
+      batch,
+      actor,
+      'order_list',
+      `Vendor Order List Ready: ${orderNumber}`,
+      `${actor.displayName || actor.email} prepared ${validLines.length} item(s) for vendor ordering (${input.title}).`,
+      'warning',
+      'orderList',
+      orderListId
+    );
+
+    addAuditLogToBatch(
+      batch,
+      actor,
+      'CREATE_ORDER_LIST',
+      'orderLists',
+      orderListId,
+      `Created vendor order list ${orderNumber} (${validLines.length} items)`
+    );
+
+    await batch.commit();
+    return orderListId;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `orderLists/${orderListId}`);
+  }
+}
+
+export async function updateOrderListStatus(
+  actor: UserProfile,
+  orderList: OrderList,
+  status: OrderListStatus,
+  opts?: { targetSupplier?: Supplier | null; remarks?: string }
+): Promise<void> {
+  try {
+    const batch = writeBatch(db);
+    const hasSupplierOverride = opts && 'targetSupplier' in opts;
+    batch.update(doc(db, 'orderLists', orderList.orderListId), {
+      title: orderList.title,
+      neededDate: orderList.neededDate,
+      status,
+      targetSupplierId: hasSupplierOverride
+        ? clampStr(opts?.targetSupplier?.supplierId, 128)
+        : clampStr(orderList.targetSupplierId, 128),
+      targetSupplierName: hasSupplierOverride
+        ? clampStr(opts?.targetSupplier?.name, 120)
+        : clampStr(orderList.targetSupplierName, 120),
+      remarks: clampStr(opts?.remarks ?? orderList.remarks, 500),
+      orderedBy: status === 'ordered' || status === 'purchased' ? actor.uid : clampStr(orderList.orderedBy, 128),
+      orderedByName:
+        status === 'ordered' || status === 'purchased'
+          ? clampStr(actor.displayName, 100) || actor.email
+          : clampStr(orderList.orderedByName, 100),
+      updatedAt: serverTimestamp(),
+    });
+    addAuditLogToBatch(
+      batch,
+      actor,
+      'UPDATE_ORDER_LIST',
+      'orderLists',
+      orderList.orderListId,
+      `Updated order list ${orderList.orderNumber} status to ${status}`
+    );
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `orderLists/${orderList.orderListId}`);
+  }
+}
+
+export async function updateOrderListItemQty(
+  actor: UserProfile,
+  item: OrderListItem,
+  orderQty: number,
+  remarks?: string
+): Promise<void> {
+  const qty = Math.max(0.01, round2(orderQty));
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'orderListItems', item.orderListItemId), {
+      orderQty: qty,
+      preferredSupplierId: clampStr(item.preferredSupplierId, 128),
+      preferredSupplierName: clampStr(item.preferredSupplierName, 120),
+      remarks: clampStr(remarks ?? item.remarks, 300),
+      updatedAt: serverTimestamp(),
+    });
+    addAuditLogToBatch(
+      batch,
+      actor,
+      'UPDATE_ORDER_LIST_ITEM',
+      'orderListItems',
+      item.orderListItemId,
+      `Adjusted order qty for ${item.itemName} to ${qty} ${item.unit}`
+    );
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `orderListItems/${item.orderListItemId}`);
   }
 }

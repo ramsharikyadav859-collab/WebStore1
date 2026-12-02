@@ -58,8 +58,12 @@ service cloud.firestore {
       return isAdmin() || (isActiveUser() && getUserData().role == 'manager');
     }
 
-    function isStaff() {
+    function isStorekeeperOrAbove() {
       return isAdmin() || (isActiveUser() && getUserData().role in ['admin', 'manager', 'storekeeper']);
+    }
+
+    function isStaff() {
+      return isAdmin() || (isActiveUser() && getUserData().role in ['admin', 'manager', 'storekeeper', 'user']);
     }
 
     function isValidUnit(unit) {
@@ -102,7 +106,7 @@ service cloud.firestore {
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 150
         && isOptStr(data, 'phone', 30)
-        && data.role in ['admin', 'manager', 'storekeeper']
+        && data.role in ['admin', 'manager', 'storekeeper', 'user']
         && data.status in ['active', 'inactive']
         && data.hotelId == 'hotel-main'
         && isOptStr(data, 'department', 80)
@@ -233,7 +237,7 @@ service cloud.firestore {
         && data.unitRate is number && data.unitRate >= 0
         && data.totalValue is number && data.totalValue >= 0
         && isValidDateStr(data.transactionDate)
-        && data.referenceType in ['manual', 'purchase', 'daily_register']
+        && data.referenceType in ['manual', 'purchase', 'daily_register', 'indent']
         && isOptStr(data, 'referenceId', 128)
         && isOptStr(data, 'department', 80)
         && isOptStr(data, 'remarks', 500)
@@ -339,7 +343,7 @@ service cloud.firestore {
         && data.keys().hasOnly(['notificationId', 'hotelId', 'type', 'title', 'message', 'severity', 'entityType', 'entityId', 'isRead', 'createdBy', 'createdAt'])
         && isValidId(data.notificationId)
         && data.hotelId == 'hotel-main'
-        && data.type in ['low_stock', 'out_of_stock', 'price_hike', 'purchase_confirmed', 'daily_closing', 'system']
+        && data.type in ['low_stock', 'out_of_stock', 'price_hike', 'purchase_confirmed', 'daily_closing', 'indent_request', 'order_list', 'system']
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 150
         && data.message is string && data.message.size() >= 1 && data.message.size() <= 500
         && data.severity in ['info', 'warning', 'critical']
@@ -361,8 +365,87 @@ service cloud.firestore {
         && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 500
         && isValidId(data.actorUid)
         && data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 100
-        && data.actorRole in ['admin', 'manager', 'storekeeper']
+        && data.actorRole in ['admin', 'manager', 'storekeeper', 'user']
         && data.createdAt is timestamp;
+    }
+
+    function isValidIndent(data) {
+      return data.keys().hasAll(['indentId', 'hotelId', 'indentNumber', 'department', 'neededDate', 'priority', 'status', 'itemCount', 'requestedBy', 'requestedByName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['indentId', 'hotelId', 'indentNumber', 'department', 'neededDate', 'priority', 'status', 'itemCount', 'remarks', 'requestedBy', 'requestedByName', 'issuedBy', 'issuedByName', 'createdAt', 'updatedAt'])
+        && isValidId(data.indentId)
+        && data.hotelId == 'hotel-main'
+        && data.indentNumber is string && data.indentNumber.size() >= 1 && data.indentNumber.size() <= 40
+        && data.department is string && data.department.size() >= 1 && data.department.size() <= 80
+        && isValidDateStr(data.neededDate)
+        && data.priority in ['normal', 'urgent']
+        && data.status in ['pending', 'partial', 'issued', 'rejected']
+        && data.itemCount is number && data.itemCount >= 1
+        && isOptStr(data, 'remarks', 500)
+        && isValidId(data.requestedBy)
+        && data.requestedByName is string && data.requestedByName.size() >= 1 && data.requestedByName.size() <= 100
+        && isOptStr(data, 'issuedBy', 128)
+        && isOptStr(data, 'issuedByName', 100)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidIndentItem(data) {
+      return data.keys().hasAll(['indentItemId', 'hotelId', 'indentId', 'itemId', 'itemName', 'unit', 'requestedQty', 'issuedQty', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['indentItemId', 'hotelId', 'indentId', 'itemId', 'itemName', 'unit', 'requestedQty', 'issuedQty', 'remarks', 'createdBy', 'createdAt', 'updatedAt'])
+        && isValidId(data.indentItemId)
+        && data.hotelId == 'hotel-main'
+        && isValidId(data.indentId)
+        && isValidId(data.itemId)
+        && data.itemName is string && data.itemName.size() >= 1 && data.itemName.size() <= 120
+        && isValidUnit(data.unit)
+        && data.requestedQty is number && data.requestedQty > 0
+        && data.issuedQty is number && data.issuedQty >= 0 && data.issuedQty <= data.requestedQty
+        && isOptStr(data, 'remarks', 300)
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOrderList(data) {
+      return data.keys().hasAll(['orderListId', 'hotelId', 'orderNumber', 'title', 'neededDate', 'status', 'itemCount', 'createdBy', 'createdByName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['orderListId', 'hotelId', 'orderNumber', 'title', 'neededDate', 'status', 'itemCount', 'targetSupplierId', 'targetSupplierName', 'remarks', 'createdBy', 'createdByName', 'orderedBy', 'orderedByName', 'createdAt', 'updatedAt'])
+        && isValidId(data.orderListId)
+        && data.hotelId == 'hotel-main'
+        && data.orderNumber is string && data.orderNumber.size() >= 1 && data.orderNumber.size() <= 40
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && isValidDateStr(data.neededDate)
+        && data.status in ['pending_manager', 'ordered', 'purchased', 'cancelled']
+        && data.itemCount is number && data.itemCount >= 1
+        && isOptStr(data, 'targetSupplierId', 128)
+        && isOptStr(data, 'targetSupplierName', 120)
+        && isOptStr(data, 'remarks', 500)
+        && isValidId(data.createdBy)
+        && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 100
+        && isOptStr(data, 'orderedBy', 128)
+        && isOptStr(data, 'orderedByName', 100)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOrderListItem(data) {
+      return data.keys().hasAll(['orderListItemId', 'hotelId', 'orderListId', 'itemId', 'itemName', 'categoryName', 'unit', 'currentStockAtOrder', 'orderQty', 'estimatedRate', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['orderListItemId', 'hotelId', 'orderListId', 'itemId', 'itemName', 'categoryName', 'unit', 'currentStockAtOrder', 'orderQty', 'preferredSupplierId', 'preferredSupplierName', 'estimatedRate', 'remarks', 'createdBy', 'createdAt', 'updatedAt'])
+        && isValidId(data.orderListItemId)
+        && data.hotelId == 'hotel-main'
+        && isValidId(data.orderListId)
+        && isValidId(data.itemId)
+        && data.itemName is string && data.itemName.size() >= 1 && data.itemName.size() <= 120
+        && data.categoryName is string && data.categoryName.size() >= 1 && data.categoryName.size() <= 80
+        && isValidUnit(data.unit)
+        && data.currentStockAtOrder is number && data.currentStockAtOrder >= 0
+        && data.orderQty is number && data.orderQty > 0
+        && isOptStr(data, 'preferredSupplierId', 128)
+        && isOptStr(data, 'preferredSupplierName', 120)
+        && data.estimatedRate is number && data.estimatedRate >= 0
+        && isOptStr(data, 'remarks', 300)
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
     }
 
     // =========================================================================
@@ -403,7 +486,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           (isBootstrappedAdmin() && isOwner(userId) && incoming().role == 'admin' && incoming().status == 'active') ||
-          (isOwner(userId) && incoming().role == 'storekeeper' && incoming().status == 'active') ||
+          (isOwner(userId) && incoming().role in ['storekeeper', 'user'] && incoming().status == 'active') ||
           isAdmin()
         );
       allow update: if isEmailVerified()
@@ -459,7 +542,7 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && exists(/databases/$(database)/documents/categories/$(incoming().categoryId));
-      allow update: if isStaff()
+      allow update: if isStorekeeperOrAbove()
         && isValidId(itemId)
         && isValidItem(incoming())
         && incoming().itemId == existing().itemId
@@ -469,7 +552,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           (isManagerOrAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['itemCode', 'name', 'nameHi', 'categoryId', 'categoryName', 'unit', 'openingStock', 'currentStock', 'minimumStock', 'lastPurchaseRate', 'currentMarketRate', 'preferredSupplierId', 'preferredSupplierName', 'description', 'remarks', 'isActive', 'updatedAt'])) ||
-          (isStaff() && incoming().diff(existing()).affectedKeys().hasOnly(['currentStock', 'updatedAt']))
+          (isStorekeeperOrAbove() && incoming().diff(existing()).affectedKeys().hasOnly(['currentStock', 'updatedAt']))
         );
       allow delete: if isAdmin() && isValidId(itemId);
     }
@@ -548,12 +631,12 @@ service cloud.firestore {
     }
 
     // =========================================================================
-    // 8. Stock Transactions (Append-Only Ledger)
+    // 8. Stock Transactions (Append-Only Ledger; Storekeeper+ only)
     // =========================================================================
     match /stockTransactions/{transactionId} {
       allow get: if isStaff() && isValidId(transactionId);
       allow list: if isEmailVerified() && resource.data.hotelId == 'hotel-main';
-      allow create: if isStaff()
+      allow create: if isStorekeeperOrAbove()
         && isValidId(transactionId)
         && isValidStockTransaction(incoming())
         && incoming().transactionId == transactionId
@@ -564,12 +647,12 @@ service cloud.firestore {
     }
 
     // =========================================================================
-    // 9. Daily Stock Register (Terminal Lock when Confirmed)
+    // 9. Daily Stock Register (Terminal Lock when Confirmed; Storekeeper+ only)
     // =========================================================================
     match /dailyStock/{dailyStockId} {
       allow get: if isStaff() && isValidId(dailyStockId);
       allow list: if isEmailVerified() && resource.data.hotelId == 'hotel-main';
-      allow create: if isStaff()
+      allow create: if isStorekeeperOrAbove()
         && isValidId(dailyStockId)
         && isValidDailyStock(incoming())
         && incoming().dailyStockId == dailyStockId
@@ -577,7 +660,7 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && exists(/databases/$(database)/documents/items/$(incoming().itemId));
-      allow update: if isStaff()
+      allow update: if isStorekeeperOrAbove()
         && isValidId(dailyStockId)
         && isValidDailyStock(incoming())
         && incoming().dailyStockId == existing().dailyStockId
@@ -716,6 +799,130 @@ service cloud.firestore {
         && incoming().actorUid == request.auth.uid
         && incoming().createdAt == request.time;
       allow update, delete: if false;
+    }
+
+    // =========================================================================
+    // 15. User Requirement Indents
+    // =========================================================================
+    match /indents/{indentId} {
+      allow get: if isStaff() && isValidId(indentId);
+      allow list: if isEmailVerified() && resource.data.hotelId == 'hotel-main';
+      allow create: if isStaff()
+        && isValidId(indentId)
+        && isValidIndent(incoming())
+        && incoming().indentId == indentId
+        && incoming().status == 'pending'
+        && incoming().requestedBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isStorekeeperOrAbove()
+        && isValidId(indentId)
+        && isValidIndent(incoming())
+        && incoming().indentId == existing().indentId
+        && incoming().hotelId == existing().hotelId
+        && incoming().indentNumber == existing().indentNumber
+        && incoming().requestedBy == existing().requestedBy
+        && incoming().requestedByName == existing().requestedByName
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (existing().status in ['pending', 'partial'] && incoming().status in ['pending', 'partial', 'issued', 'rejected'] && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'issuedBy', 'issuedByName', 'remarks', 'updatedAt'])) ||
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'issuedBy', 'issuedByName', 'remarks', 'updatedAt']))
+        );
+      allow delete: if isAdmin() && isValidId(indentId) && existing().status == 'pending';
+    }
+
+    // =========================================================================
+    // 16. Indent Line Items
+    // =========================================================================
+    match /indentItems/{indentItemId} {
+      allow get: if isStaff() && isValidId(indentItemId);
+      allow list: if isEmailVerified() && resource.data.hotelId == 'hotel-main';
+      allow create: if isStaff()
+        && isValidId(indentItemId)
+        && isValidIndentItem(incoming())
+        && incoming().indentItemId == indentItemId
+        && incoming().issuedQty == 0
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/indents/$(incoming().indentId))
+        && exists(/databases/$(database)/documents/items/$(incoming().itemId));
+      allow update: if isStorekeeperOrAbove()
+        && isValidId(indentItemId)
+        && isValidIndentItem(incoming())
+        && incoming().indentItemId == existing().indentItemId
+        && incoming().hotelId == existing().hotelId
+        && incoming().indentId == existing().indentId
+        && incoming().itemId == existing().itemId
+        && incoming().requestedQty == existing().requestedQty
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().issuedQty >= existing().issuedQty
+        && incoming().issuedQty <= existing().requestedQty
+        && incoming().diff(existing()).affectedKeys().hasOnly(['issuedQty', 'remarks', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(indentItemId);
+    }
+
+    // =========================================================================
+    // 17. Vendor Order Lists (Storekeeper Prepares -> Manager Dispatches)
+    // =========================================================================
+    match /orderLists/{orderListId} {
+      allow get: if isStorekeeperOrAbove() && isValidId(orderListId);
+      allow list: if isStorekeeperOrAbove() && resource.data.hotelId == 'hotel-main';
+      allow create: if isStorekeeperOrAbove()
+        && isValidId(orderListId)
+        && isValidOrderList(incoming())
+        && incoming().orderListId == orderListId
+        && incoming().status == 'pending_manager'
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isManagerOrAdmin()
+        && isValidId(orderListId)
+        && isValidOrderList(incoming())
+        && incoming().orderListId == existing().orderListId
+        && incoming().hotelId == existing().hotelId
+        && incoming().orderNumber == existing().orderNumber
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdByName == existing().createdByName
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (existing().status in ['pending_manager', 'ordered'] && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'neededDate', 'status', 'targetSupplierId', 'targetSupplierName', 'remarks', 'orderedBy', 'orderedByName', 'updatedAt'])) ||
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'neededDate', 'status', 'targetSupplierId', 'targetSupplierName', 'remarks', 'orderedBy', 'orderedByName', 'updatedAt']))
+        );
+      allow delete: if isAdmin() && isValidId(orderListId) && existing().status == 'pending_manager';
+    }
+
+    // =========================================================================
+    // 18. Vendor Order List Items
+    // =========================================================================
+    match /orderListItems/{orderListItemId} {
+      allow get: if isStorekeeperOrAbove() && isValidId(orderListItemId);
+      allow list: if isStorekeeperOrAbove() && resource.data.hotelId == 'hotel-main';
+      allow create: if isStorekeeperOrAbove()
+        && isValidId(orderListItemId)
+        && isValidOrderListItem(incoming())
+        && incoming().orderListItemId == orderListItemId
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/orderLists/$(incoming().orderListId))
+        && exists(/databases/$(database)/documents/items/$(incoming().itemId));
+      allow update: if isManagerOrAdmin()
+        && isValidId(orderListItemId)
+        && isValidOrderListItem(incoming())
+        && incoming().orderListItemId == existing().orderListItemId
+        && incoming().hotelId == existing().hotelId
+        && incoming().orderListId == existing().orderListId
+        && incoming().itemId == existing().itemId
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['orderQty', 'preferredSupplierId', 'preferredSupplierName', 'remarks', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(orderListItemId);
     }
   }
 }

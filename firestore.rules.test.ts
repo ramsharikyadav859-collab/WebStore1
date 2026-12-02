@@ -1,5 +1,5 @@
 /**
- * Firestore Security Rules Test Suite (Dirty Dozen Adversarial Payloads)
+ * Firestore Security Rules Test Suite (Adversarial Payloads)
  * Verifies identity integrity, role boundaries, terminal state locking,
  * immutable audit trails, and schema validation against firestore.rules.
  */
@@ -102,5 +102,28 @@ export const DIRTY_DOZEN_CASES: DirtyDozenCase[] = [
     operation: 'delete',
     expected: 'PERMISSION_DENIED',
     description: 'Attempt to delete or mutate immutable audit log.',
+  },
+  {
+    id: 'DD-13',
+    collection: 'stockTransactions',
+    operation: 'create',
+    expected: 'PERMISSION_DENIED',
+    description: 'Department user role attempts to record stock_out movement directly without storekeeper privilege.',
+  },
+  {
+    id: 'DD-14',
+    collection: 'orderLists',
+    operation: 'update',
+    expected: 'PERMISSION_DENIED',
+    description: 'Storekeeper attempts to mark order list purchased or manager edits already purchased order list.',
+    payload: { status: 'purchased' },
+  },
+  {
+    id: 'DD-15',
+    collection: 'indentItems',
+    operation: 'update',
+    expected: 'PERMISSION_DENIED',
+    description: 'Storekeeper attempts to issue more than requestedQty on an indent item.',
+    payload: { issuedQty: 999 },
   },
 ];

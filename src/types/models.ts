@@ -1,6 +1,6 @@
 import type { Timestamp } from 'firebase/firestore';
 
-export type UserRole = 'admin' | 'manager' | 'storekeeper';
+export type UserRole = 'admin' | 'manager' | 'storekeeper' | 'user';
 export type UserStatus = 'active' | 'inactive';
 export type ItemUnit = 'kg' | 'g' | 'L' | 'ml' | 'pcs' | 'pack' | 'box' | 'dozen' | 'tin' | 'bag';
 export type PaymentStatus = 'paid' | 'pending' | 'partial';
@@ -9,8 +9,19 @@ export type StockTxType = 'stock_in' | 'stock_out' | 'purchase' | 'wastage' | 'a
 export type NoteEntityType = 'item' | 'supplier' | 'purchase' | 'stock_transaction' | 'general';
 export type NotePriority = 'low' | 'medium' | 'high' | 'urgent';
 export type FollowUpStatus = 'open' | 'in_progress' | 'resolved';
-export type NotificationType = 'low_stock' | 'out_of_stock' | 'price_hike' | 'purchase_confirmed' | 'daily_closing' | 'system';
+export type NotificationType =
+  | 'low_stock'
+  | 'out_of_stock'
+  | 'price_hike'
+  | 'purchase_confirmed'
+  | 'daily_closing'
+  | 'indent_request'
+  | 'order_list'
+  | 'system';
 export type NotificationSeverity = 'info' | 'warning' | 'critical';
+export type IndentPriority = 'normal' | 'urgent';
+export type IndentStatus = 'pending' | 'partial' | 'issued' | 'rejected';
+export type OrderListStatus = 'pending_manager' | 'ordered' | 'purchased' | 'cancelled';
 
 export const HOTEL_ID = 'hotel-main';
 export const BOOTSTRAPPED_ADMIN_EMAIL = 'ramsharikyadav859@gmail.com';
@@ -169,7 +180,7 @@ export interface StockTransaction {
   unitRate: number;
   totalValue: number;
   transactionDate: string;
-  referenceType: 'manual' | 'purchase' | 'daily_register';
+  referenceType: 'manual' | 'purchase' | 'daily_register' | 'indent';
   referenceId?: string;
   department?: string;
   remarks?: string;
@@ -287,4 +298,75 @@ export interface AuditLog {
   actorName: string;
   actorRole: UserRole;
   createdAt: Timestamp;
+}
+
+export interface Indent {
+  indentId: string;
+  hotelId: string;
+  indentNumber: string;
+  department: string;
+  neededDate: string;
+  priority: IndentPriority;
+  status: IndentStatus;
+  itemCount: number;
+  remarks?: string;
+  requestedBy: string;
+  requestedByName: string;
+  issuedBy?: string;
+  issuedByName?: string;
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+export interface IndentItem {
+  indentItemId: string;
+  hotelId: string;
+  indentId: string;
+  itemId: string;
+  itemName: string;
+  unit: ItemUnit;
+  requestedQty: number;
+  issuedQty: number;
+  remarks?: string;
+  createdBy: string;
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+export interface OrderList {
+  orderListId: string;
+  hotelId: string;
+  orderNumber: string;
+  title: string;
+  neededDate: string;
+  status: OrderListStatus;
+  itemCount: number;
+  targetSupplierId?: string;
+  targetSupplierName?: string;
+  remarks?: string;
+  createdBy: string;
+  createdByName: string;
+  orderedBy?: string;
+  orderedByName?: string;
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+export interface OrderListItem {
+  orderListItemId: string;
+  hotelId: string;
+  orderListId: string;
+  itemId: string;
+  itemName: string;
+  categoryName: string;
+  unit: ItemUnit;
+  currentStockAtOrder: number;
+  orderQty: number;
+  preferredSupplierId?: string;
+  preferredSupplierName?: string;
+  estimatedRate: number;
+  remarks?: string;
+  createdBy: string;
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
 }

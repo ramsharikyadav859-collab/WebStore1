@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
-import { ArrowDownToLine, ArrowUpFromLine, Camera, CheckCircle2, Trash2 } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { ArrowDownToLine, ArrowUpFromLine, Camera, CheckCircle2, ClipboardCheck, Trash2 } from 'lucide-react';
 import { useApp } from '../contexts/AppContext';
 import { DataTableShell } from '../components/DataTableShell';
 import { DocumentCaptureModal } from '../components/DocumentCaptureModal';
@@ -17,8 +18,12 @@ interface ChallanDraftRow {
 }
 
 export function StockMovementPage({ mode }: { mode: 'in' | 'out' }) {
-  const { userProfile, items, stockTransactions, dataLoading, t, pushToast } = useApp();
+  const { userProfile, items, stockTransactions, indents, dataLoading, t, pushToast } = useApp();
   const activeItems = useMemo(() => items.filter((i) => i.isActive), [items]);
+  const openIndents = useMemo(
+    () => indents.filter((ind) => ind.status === 'pending' || ind.status === 'partial'),
+    [indents]
+  );
 
   const [itemId, setItemId] = useState('');
   const [txType, setTxType] = useState<StockTxType>(mode === 'in' ? 'stock_in' : 'stock_out');
@@ -196,6 +201,24 @@ export function StockMovementPage({ mode }: { mode: 'in' | 'out' }) {
           </button>
         )}
       </div>
+
+      {/* Pending User Indents Callout (Stock Out) */}
+      {mode === 'out' && openIndents.length > 0 && (
+        <div className="bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="flex items-center gap-2.5 text-amber-900 dark:text-amber-200">
+            <ClipboardCheck className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+            <span>
+              <strong>{openIndents.length}</strong> open department requirement indent(s) awaiting Storekeeper issue.
+            </span>
+          </div>
+          <Link
+            to="/indents"
+            className="px-3.5 py-1.5 font-medium bg-slate-900 dark:bg-amber-600 text-white rounded-lg hover:opacity-90"
+          >
+            Review &amp; Issue Indents
+          </Link>
+        </div>
+      )}
 
       {/* Extracted Challan / Bill Batch Review Panel (Stock In) */}
       {mode === 'in' && challanRows.length > 0 && (

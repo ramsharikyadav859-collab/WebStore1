@@ -7,9 +7,11 @@ export const translations = {
     nav: {
       dashboard: 'Dashboard',
       items: 'Grocery Items',
+      indents: 'Indents & Stock Status',
       stockIn: 'Stock In',
       stockOut: 'Stock Out',
       dailyRegister: 'Daily Stock Register',
+      orderLists: 'Vendor Order Lists',
       purchases: 'Purchase Management',
       suppliers: 'Supplier Management',
       priceComparison: 'Price Comparison',
@@ -33,6 +35,7 @@ export const translations = {
       admin: 'Admin',
       manager: 'Manager',
       storekeeper: 'Storekeeper',
+      user: 'Department User',
     },
     dashboard: {
       title: 'Operations Overview',
@@ -140,9 +143,11 @@ export const translations = {
     nav: {
       dashboard: 'डैशबोर्ड',
       items: 'किराना सामग्री',
+      indents: 'मांग पत्र एवं स्टॉक स्थिति',
       stockIn: 'स्टॉक आवक',
       stockOut: 'स्टॉक निकासी',
       dailyRegister: 'दैनिक स्टॉक रजिस्टर',
+      orderLists: 'वेंडर ऑर्डर सूची',
       purchases: 'खरीद प्रबंधन',
       suppliers: 'आपूर्तिकर्ता प्रबंधन',
       priceComparison: 'मूल्य तुलना',
@@ -166,6 +171,7 @@ export const translations = {
       admin: 'एडमिन',
       manager: 'मैनेजर',
       storekeeper: 'स्टोरकीपर',
+      user: 'विभाग उपयोगकर्ता',
     },
     dashboard: {
       title: 'संचालन अवलोकन',

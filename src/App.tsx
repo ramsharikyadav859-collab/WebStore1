@@ -7,6 +7,8 @@ import { ToastContainer } from './components/ToastContainer';
 import { LoginPage } from './pages/LoginPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { GroceryItemsPage } from './pages/GroceryItemsPage';
+import { IndentsPage } from './pages/IndentsPage';
+import { OrderListsPage } from './pages/OrderListsPage';
 import { StockMovementPage } from './pages/StockMovementPage';
 import { DailyStockRegisterPage } from './pages/DailyStockRegisterPage';
 import { PurchasesPage } from './pages/PurchasesPage';
@@ -18,6 +20,14 @@ import { LowStockAlertsPage } from './pages/LowStockAlertsPage';
 import { ReportsPage } from './pages/ReportsPage';
 import { UserManagementPage } from './pages/UserManagementPage';
 import { SettingsPage } from './pages/SettingsPage';
+
+function StorekeeperOrAboveRoute({ children }: { children: React.ReactNode }) {
+  const { canIssueStock } = useApp();
+  if (!canIssueStock) {
+    return <Navigate to="/indents" replace />;
+  }
+  return <>{children}</>;
+}
 
 function ProtectedShell({ children }: { children: React.ReactNode }) {
   const { authUser, userProfile, authLoading, signOut } = useApp();
@@ -66,9 +76,39 @@ export default function App() {
             <Routes>
               <Route path="/" element={<DashboardPage />} />
               <Route path="/items" element={<GroceryItemsPage />} />
-              <Route path="/stock-in" element={<StockMovementPage mode="in" />} />
-              <Route path="/stock-out" element={<StockMovementPage mode="out" />} />
-              <Route path="/daily-register" element={<DailyStockRegisterPage />} />
+              <Route path="/indents" element={<IndentsPage />} />
+              <Route
+                path="/stock-in"
+                element={
+                  <StorekeeperOrAboveRoute>
+                    <StockMovementPage mode="in" />
+                  </StorekeeperOrAboveRoute>
+                }
+              />
+              <Route
+                path="/stock-out"
+                element={
+                  <StorekeeperOrAboveRoute>
+                    <StockMovementPage mode="out" />
+                  </StorekeeperOrAboveRoute>
+                }
+              />
+              <Route
+                path="/daily-register"
+                element={
+                  <StorekeeperOrAboveRoute>
+                    <DailyStockRegisterPage />
+                  </StorekeeperOrAboveRoute>
+                }
+              />
+              <Route
+                path="/order-lists"
+                element={
+                  <StorekeeperOrAboveRoute>
+                    <OrderListsPage />
+                  </StorekeeperOrAboveRoute>
+                }
+              />
               <Route path="/purchases" element={<PurchasesPage />} />
               <Route path="/suppliers" element={<SuppliersPage />} />
               <Route path="/price-comparison" element={<PriceComparisonPage />} />

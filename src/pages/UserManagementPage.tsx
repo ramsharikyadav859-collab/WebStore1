@@ -59,12 +59,12 @@ export function UserManagementPage() {
           {t.nav.users}
         </h1>
         <p className="text-sm text-slate-500 dark:text-slate-400">
-          Role-based access control (Admin, Manager, Storekeeper) and immutable operational audit trail.
+          Role-based access control (Admin, Manager, Storekeeper, Department User) and immutable operational audit trail.
         </p>
       </div>
 
       {/* Role Matrix Summary */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-1">
           <p className="font-semibold text-slate-900 dark:text-slate-100">Admin</p>
           <p className="text-slate-500 dark:text-slate-400">
@@ -74,13 +74,19 @@ export function UserManagementPage() {
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-1">
           <p className="font-semibold text-slate-900 dark:text-slate-100">Manager</p>
           <p className="text-slate-500 dark:text-slate-400">
-            Procurement &amp; pricing control: confirm supplier purchase invoices, manage items/suppliers/quotes, log price hikes, and export reports.
+            Procurement &amp; WhatsApp ordering: review Storekeeper order lists, copy requirements to WhatsApp, purchase out-of-stock items, confirm invoices, and log price hikes.
           </p>
         </div>
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-1">
           <p className="font-semibold text-slate-900 dark:text-slate-100">Storekeeper</p>
           <p className="text-slate-500 dark:text-slate-400">
-            Daily kitchen store operations: record Stock In/Out, complete Daily Stock Register, submit closing confirmation, and log operational notes.
+            Daily kitchen store operations: issue items against indents, prepare vendor order lists with quantities, record Stock In/Out, and confirm Daily Stock Register.
+          </p>
+        </div>
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-1">
+          <p className="font-semibold text-slate-900 dark:text-slate-100">Department User</p>
+          <p className="text-slate-500 dark:text-slate-400">
+            Live stock status lookup &amp; indenting: check available store stock in real time and submit grocery requirement indents for kitchen/department prep.
           </p>
         </div>
       </div>
@@ -129,6 +135,7 @@ export function UserManagementPage() {
                           <option value="admin">Admin</option>
                           <option value="manager">Manager</option>
                           <option value="storekeeper">Storekeeper</option>
+                          <option value="user">Department User</option>
                         </select>
                       ) : (
                         <span className="capitalize font-medium">{u.role}</span>
