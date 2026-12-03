@@ -825,12 +825,12 @@ export function IndentsPage() {
 
       {/* Submit Requirement Indent Modal */}
       {createOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 overflow-y-auto">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-3 sm:p-4">
           <form
             onSubmit={handleSubmitIndent}
-            className="w-full max-w-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-5 my-8"
+            className="w-full max-w-3xl max-h-[calc(100dvh-1.5rem)] sm:max-h-[calc(100dvh-2rem)] flex flex-col bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden"
           >
-            <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
+            <div className="shrink-0 flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
               <div>
                 <h2 className="text-base font-semibold">Submit Requirement Indent</h2>
                 <p className="text-xs text-slate-500">
@@ -842,168 +842,172 @@ export function IndentsPage() {
               </button>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-              <div>
-                <label className="block font-medium mb-1">Department *</label>
-                <select
-                  value={department}
-                  onChange={(e) => setDepartment(e.target.value)}
-                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
-                >
-                  <option value="Main Kitchen">Main Kitchen</option>
-                  <option value="Tandoor & Curry">Tandoor &amp; Curry</option>
-                  <option value="Bakery & Pastry">Bakery &amp; Pastry</option>
-                  <option value="Banquet Kitchen">Banquet Kitchen</option>
-                  <option value="Room Service">Room Service</option>
-                  <option value="Coffee Shop">Coffee Shop</option>
-                  <option value="Staff Canteen">Staff Canteen</option>
-                </select>
+            <div className="flex-1 min-h-0 overflow-y-auto px-6 py-4 space-y-5">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                <div>
+                  <label className="block font-medium mb-1">Department *</label>
+                  <select
+                    value={department}
+                    onChange={(e) => setDepartment(e.target.value)}
+                    className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
+                  >
+                    <option value="Main Kitchen">Main Kitchen</option>
+                    <option value="Tandoor & Curry">Tandoor &amp; Curry</option>
+                    <option value="Bakery & Pastry">Bakery &amp; Pastry</option>
+                    <option value="Banquet Kitchen">Banquet Kitchen</option>
+                    <option value="Room Service">Room Service</option>
+                    <option value="Coffee Shop">Coffee Shop</option>
+                    <option value="Staff Canteen">Staff Canteen</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-medium mb-1">Needed By Date *</label>
+                  <input
+                    type="date"
+                    required
+                    value={neededDate}
+                    onChange={(e) => setNeededDate(e.target.value)}
+                    className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1">Priority</label>
+                  <select
+                    value={priority}
+                    onChange={(e) => setPriority(e.target.value as IndentPriority)}
+                    className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
+                  >
+                    <option value="normal">Normal</option>
+                    <option value="urgent">Urgent (Immediate Prep)</option>
+                  </select>
+                </div>
               </div>
-              <div>
-                <label className="block font-medium mb-1">Needed By Date *</label>
+
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Requested Grocery Items ({draftLines.length})
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => setDraftLines((p) => [...p, { itemId: '', requestedQty: '1', remarks: '' }])}
+                    className="text-xs font-medium text-amber-700 dark:text-amber-400 hover:underline"
+                  >
+                    + Add Item Line
+                  </button>
+                </div>
+
+                <div className="max-h-[42dvh] min-h-[140px] overflow-auto border border-slate-200 dark:border-slate-800 rounded-lg">
+                  <table className="w-full text-left text-xs">
+                    <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
+                      <tr>
+                        <th className="px-3 py-2">Grocery Item</th>
+                        <th className="px-3 py-2 w-28">Live Stock</th>
+                        <th className="px-3 py-2 w-28">Req Qty</th>
+                        <th className="px-3 py-2">Item Note</th>
+                        <th className="px-2 py-2 w-8"></th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                      {draftLines.map((line, idx) => {
+                        const found = itemById.get(line.itemId);
+                        return (
+                          <tr key={idx}>
+                            <td className="px-3 py-2 min-w-[220px]">
+                              <select
+                                value={line.itemId}
+                                onChange={(e) =>
+                                  setDraftLines((prev) =>
+                                    prev.map((r, i) => (i === idx ? { ...r, itemId: e.target.value } : r))
+                                  )
+                                }
+                                className="w-full px-2.5 py-1.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded"
+                              >
+                                <option value="">Select Grocery Item...</option>
+                                {activeItems.map((it) => (
+                                  <option key={it.itemId} value={it.itemId}>
+                                    {it.name} ({it.unit}) — Avail: {formatQty(it.currentStock)}
+                                  </option>
+                                ))}
+                              </select>
+                            </td>
+                            <td className="px-3 py-2 font-mono tabular-nums">
+                              {found ? (
+                                <span
+                                  className={
+                                    found.currentStock <= 0
+                                      ? 'text-red-600 dark:text-red-400 font-semibold'
+                                      : found.currentStock <= found.minimumStock
+                                      ? 'text-amber-600 dark:text-amber-400 font-semibold'
+                                      : 'text-emerald-700 dark:text-emerald-400'
+                                  }
+                                >
+                                  {formatQty(found.currentStock)} {found.unit}
+                                </span>
+                              ) : (
+                                '—'
+                              )}
+                            </td>
+                            <td className="px-3 py-2">
+                              <input
+                                type="number"
+                                min="0.01"
+                                step="0.01"
+                                value={line.requestedQty}
+                                onChange={(e) =>
+                                  setDraftLines((prev) =>
+                                    prev.map((r, i) => (i === idx ? { ...r, requestedQty: e.target.value } : r))
+                                  )
+                                }
+                                className="w-full px-2 py-1.5 font-mono tabular-nums bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded"
+                              />
+                            </td>
+                            <td className="px-3 py-2">
+                              <input
+                                value={line.remarks}
+                                onChange={(e) =>
+                                  setDraftLines((prev) =>
+                                    prev.map((r, i) => (i === idx ? { ...r, remarks: e.target.value } : r))
+                                  )
+                                }
+                                placeholder="Optional kitchen prep note"
+                                className="w-full px-2 py-1.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded"
+                              />
+                            </td>
+                            <td className="px-2 py-2">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setDraftLines((prev) =>
+                                    prev.length <= 1 ? prev : prev.filter((_, i) => i !== idx)
+                                  )
+                                }
+                                className="text-slate-400 hover:text-red-600"
+                                aria-label="Remove indent line"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div className="text-xs">
+                <label className="block font-medium mb-1">General Remarks</label>
                 <input
-                  type="date"
-                  required
-                  value={neededDate}
-                  onChange={(e) => setNeededDate(e.target.value)}
-                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg font-mono"
+                  value={indentRemarks}
+                  onChange={(e) => setIndentRemarks(e.target.value)}
+                  placeholder="Event / banquet / shift instructions..."
+                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
                 />
               </div>
-              <div>
-                <label className="block font-medium mb-1">Priority</label>
-                <select
-                  value={priority}
-                  onChange={(e) => setPriority(e.target.value as IndentPriority)}
-                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
-                >
-                  <option value="normal">Normal</option>
-                  <option value="urgent">Urgent (Immediate Prep)</option>
-                </select>
-              </div>
             </div>
 
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <h3 className="text-xs font-semibold text-slate-700 dark:text-slate-300">Requested Grocery Items</h3>
-                <button
-                  type="button"
-                  onClick={() => setDraftLines((p) => [...p, { itemId: '', requestedQty: '1', remarks: '' }])}
-                  className="text-xs font-medium text-amber-700 dark:text-amber-400 hover:underline"
-                >
-                  + Add Item Line
-                </button>
-              </div>
-
-              <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-lg">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
-                    <tr>
-                      <th className="px-3 py-2">Grocery Item</th>
-                      <th className="px-3 py-2 w-28">Live Stock</th>
-                      <th className="px-3 py-2 w-28">Req Qty</th>
-                      <th className="px-3 py-2">Item Note</th>
-                      <th className="px-2 py-2 w-8"></th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                    {draftLines.map((line, idx) => {
-                      const found = itemById.get(line.itemId);
-                      return (
-                        <tr key={idx}>
-                          <td className="px-3 py-2 min-w-[220px]">
-                            <select
-                              value={line.itemId}
-                              onChange={(e) =>
-                                setDraftLines((prev) =>
-                                  prev.map((r, i) => (i === idx ? { ...r, itemId: e.target.value } : r))
-                                )
-                              }
-                              className="w-full px-2.5 py-1.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded"
-                            >
-                              <option value="">Select Grocery Item...</option>
-                              {activeItems.map((it) => (
-                                <option key={it.itemId} value={it.itemId}>
-                                  {it.name} ({it.unit}) — Avail: {formatQty(it.currentStock)}
-                                </option>
-                              ))}
-                            </select>
-                          </td>
-                          <td className="px-3 py-2 font-mono tabular-nums">
-                            {found ? (
-                              <span
-                                className={
-                                  found.currentStock <= 0
-                                    ? 'text-red-600 dark:text-red-400 font-semibold'
-                                    : found.currentStock <= found.minimumStock
-                                    ? 'text-amber-600 dark:text-amber-400 font-semibold'
-                                    : 'text-emerald-700 dark:text-emerald-400'
-                                }
-                              >
-                                {formatQty(found.currentStock)} {found.unit}
-                              </span>
-                            ) : (
-                              '—'
-                            )}
-                          </td>
-                          <td className="px-3 py-2">
-                            <input
-                              type="number"
-                              min="0.01"
-                              step="0.01"
-                              value={line.requestedQty}
-                              onChange={(e) =>
-                                setDraftLines((prev) =>
-                                  prev.map((r, i) => (i === idx ? { ...r, requestedQty: e.target.value } : r))
-                                )
-                              }
-                              className="w-full px-2 py-1.5 font-mono tabular-nums bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded"
-                            />
-                          </td>
-                          <td className="px-3 py-2">
-                            <input
-                              value={line.remarks}
-                              onChange={(e) =>
-                                setDraftLines((prev) =>
-                                  prev.map((r, i) => (i === idx ? { ...r, remarks: e.target.value } : r))
-                                )
-                              }
-                              placeholder="Optional kitchen prep note"
-                              className="w-full px-2 py-1.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded"
-                            />
-                          </td>
-                          <td className="px-2 py-2">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setDraftLines((prev) =>
-                                  prev.length <= 1 ? prev : prev.filter((_, i) => i !== idx)
-                                )
-                              }
-                              className="text-slate-400 hover:text-red-600"
-                              aria-label="Remove indent line"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            <div className="text-xs">
-              <label className="block font-medium mb-1">General Remarks</label>
-              <input
-                value={indentRemarks}
-                onChange={(e) => setIndentRemarks(e.target.value)}
-                placeholder="Event / banquet / shift instructions..."
-                className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
-              />
-            </div>
-
-            <div className="flex items-center justify-end gap-3 pt-2 border-t border-slate-200 dark:border-slate-800 text-xs">
+            <div className="shrink-0 flex items-center justify-end gap-3 px-6 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900 text-xs">
               <button
                 type="button"
                 onClick={() => setCreateOpen(false)}
