@@ -40,7 +40,6 @@ const GOOGLE_JWK_URL =
 
 const ALLOWED_MIME_TYPES = new Set([
   'image/jpeg',
-  'image/jpg',
   'image/png',
   'image/webp',
   'image/heic',
@@ -58,6 +57,37 @@ function jsonResponse(body: unknown, status = 200): Response {
     status,
     headers: { 'Content-Type': 'application/json' },
   });
+}
+
+function normalizeMimeType(rawMime: string): string {
+  const base = rawMime.split(';')[0].toLowerCase().trim();
+  if (base === 'image/jpg' || base === 'image/pjpeg') return 'image/jpeg';
+  if (base === 'image/x-png') return 'image/png';
+  return base;
+}
+
+function parseGeminiJsonResponse(rawText: string): Record<string, unknown> {
+  let cleaned = rawText.trim();
+  if (cleaned.startsWith('```')) {
+    cleaned = cleaned.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+  }
+  try {
+    const parsed = JSON.parse(cleaned);
+    if (parsed && typeof parsed === 'object') {
+      return parsed as Record<string, unknown>;
+    }
+  } catch {
+    const firstBrace = cleaned.indexOf('{');
+    const lastBrace = cleaned.lastIndexOf('}');
+    if (firstBrace >= 0 && lastBrace > firstBrace) {
+      const sliced = cleaned.slice(firstBrace, lastBrace + 1);
+      const parsed = JSON.parse(sliced);
+      if (parsed && typeof parsed === 'object') {
+        return parsed as Record<string, unknown>;
+      }
+    }
+  }
+  throw new Error('Could not parse structured items from document response. Please try a clearer image or PDF.');
 }
 
 function decodeBase64UrlToBytes(segment: string): Uint8Array {
@@ -174,6 +204,7 @@ VALID UNITS: kg, g, L, ml, pcs, pack, box, dozen, tin, bag.
 Normalize extracted unit strings to one of those exact values when possible (e.g., kgs/kilogram -> kg, ltr/liters -> L, nos/pieces -> pcs, pkt -> pack).
 If a date appears, convert it to YYYY-MM-DD format. If no year/date is visible, return "".
 Ensure all numbers (quantity, rate, discountPct, gstPct) are numeric >= 0.
+Always return an items array (even if empty when unreadable).
 `;
 
   if (mode === 'requirement_list') {
@@ -227,11 +258,17 @@ async function handleExtractDocument(request: Request, env: WorkerEnv): Promise<
       );
     }
 
-    const body = (await request.json().catch(() => ({}))) as ExtractDocumentBody;
-    const mode = typeof body.mode === 'string' ? body.mode : '';
-    const rawMime = typeof body.mimeType === 'string' ? body.mimeType.toLowerCase().trim() : '';
-    const mimeType = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime;
-    const base64Data = typeof body.base64Data === 'string' ? body.base64Data.trim() : '';
+    let body: ExtractDocumentBody;
+    try {
+      body = (await request.json()) as ExtractDocumentBody;
+    } catch {
+      return jsonResponse({ error: 'Malformed or truncated document upload payload.' }, 400);
+    }
+
+    const mode = typeof body.mode === 'string' ? body.mode.trim() : '';
+    const rawMime = typeof body.mimeType === 'string' ? body.mimeType : '';
+    const mimeType = normalizeMimeType(rawMime);
+    const base64Data = typeof body.base64Data === 'string' ? body.base64Data.replace(/\s+/g, '') : '';
 
     if (!ALLOWED_MODES.has(mode)) {
       return jsonResponse({ error: 'Invalid extraction mode.' }, 400);
@@ -297,6 +334,9 @@ async function handleExtractDocument(request: Request, env: WorkerEnv): Promise<
             },
           ],
           generationConfig: {
+            thinkingConfig: {
+              thinkingLevel: 'LOW',
+            },
             responseMimeType: 'application/json',
             responseSchema: {
               type: 'OBJECT',
@@ -324,17 +364,33 @@ async function handleExtractDocument(request: Request, env: WorkerEnv): Promise<
                   },
                 },
               },
-              required: ['supplierName', 'invoiceNumber', 'documentDate', 'items'],
+              required: ['items'],
             },
           },
         }),
       }
     );
 
-    const geminiData = (await geminiRes.json().catch(() => ({}))) as {
+    const rawBody = await geminiRes.text();
+    let geminiData: {
       error?: { message?: string };
-      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-    };
+      promptFeedback?: { blockReason?: string };
+      candidates?: Array<{
+        finishReason?: string;
+        content?: { parts?: Array<{ text?: string; thought?: boolean }> };
+      }>;
+    } = {};
+
+    try {
+      geminiData = JSON.parse(rawBody) as typeof geminiData;
+    } catch {
+      if (!geminiRes.ok) {
+        return jsonResponse(
+          { error: `Gemini API request failed (${geminiRes.status}): ${rawBody.slice(0, 180)}` },
+          geminiRes.status
+        );
+      }
+    }
 
     if (!geminiRes.ok) {
       return jsonResponse(
@@ -343,9 +399,39 @@ async function handleExtractDocument(request: Request, env: WorkerEnv): Promise<
       );
     }
 
-    const rawText = geminiData.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
-    const parsed = JSON.parse(rawText);
-    return jsonResponse(parsed, 200);
+    const candidate = geminiData.candidates?.[0];
+    const parts = candidate?.content?.parts || [];
+    const nonThoughtText = parts
+      .filter((p) => !p.thought && typeof p.text === 'string')
+      .map((p) => p.text || '')
+      .join('')
+      .trim();
+
+    if (!nonThoughtText) {
+      const reason =
+        geminiData.promptFeedback?.blockReason ||
+        candidate?.finishReason ||
+        'empty response';
+      return jsonResponse(
+        {
+          error: `No readable items returned from document (${reason}). Please upload a clearer photo or PDF.`,
+        },
+        422
+      );
+    }
+
+    const parsed = parseGeminiJsonResponse(nonThoughtText);
+    return jsonResponse(
+      {
+        supplierName: typeof parsed.supplierName === 'string' ? parsed.supplierName : '',
+        invoiceNumber: typeof parsed.invoiceNumber === 'string' ? parsed.invoiceNumber : '',
+        documentDate: typeof parsed.documentDate === 'string' ? parsed.documentDate : '',
+        department: typeof parsed.department === 'string' ? parsed.department : '',
+        remarks: typeof parsed.remarks === 'string' ? parsed.remarks : '',
+        items: Array.isArray(parsed.items) ? parsed.items : [],
+      },
+      200
+    );
   } catch (err) {
     return jsonResponse(
       { error: err instanceof Error ? err.message : 'Failed to extract document details.' },

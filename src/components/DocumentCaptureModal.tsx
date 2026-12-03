@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Camera, FileText, FileUp, Loader2, RefreshCw, Sparkles, Upload, X } from 'lucide-react';
+import { AlertCircle, Camera, FileText, FileUp, Loader2, RefreshCw, Sparkles, Upload, X } from 'lucide-react';
 import { useApp } from '../contexts/AppContext';
 import {
   extractDocumentDetails,
+  resolveSupportedMimeType,
   type DocumentExtractionMode,
   type ExtractedDocumentResult,
 } from '../services/documentExtractor';
@@ -28,9 +29,14 @@ export function DocumentCaptureModal({
 
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [previewLoadError, setPreviewLoadError] = useState(false);
+  const [isPdfFile, setIsPdfFile] = useState(false);
   const [cameraActive, setCameraActive] = useState(false);
+  const [cameraReady, setCameraReady] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
+  const [extractError, setExtractError] = useState<string | null>(null);
   const [extracting, setExtracting] = useState(false);
+  const [isDragging, setIsDragging] = useState(false);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -40,6 +46,10 @@ export function DocumentCaptureModal({
       streamRef.current.getTracks().forEach((track) => track.stop());
       streamRef.current = null;
     }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+    setCameraReady(false);
     setCameraActive(false);
   };
 
@@ -51,10 +61,24 @@ export function DocumentCaptureModal({
         if (prev) URL.revokeObjectURL(prev);
         return null;
       });
+      setPreviewLoadError(false);
+      setIsPdfFile(false);
       setCameraError(null);
+      setExtractError(null);
       setExtracting(false);
+      setIsDragging(false);
     }
   }, [open]);
+
+  useEffect(() => {
+    if (cameraActive && videoRef.current && streamRef.current) {
+      const video = videoRef.current;
+      video.srcObject = streamRef.current;
+      void video.play().catch(() => {
+        // Browsers with strict autoplay still unlock once playsInline + muted are set
+      });
+    }
+  }, [cameraActive]);
 
   useEffect(() => {
     return () => {
@@ -70,35 +94,48 @@ export function DocumentCaptureModal({
     if (!file) return;
     stopCamera();
     setCameraError(null);
-    setSelectedFile(file);
-    setPreviewUrl((prev) => {
-      if (prev) URL.revokeObjectURL(prev);
-      return file.type.startsWith('image/') ? URL.createObjectURL(file) : null;
-    });
+    setExtractError(null);
+    setPreviewLoadError(false);
+
+    try {
+      const mime = resolveSupportedMimeType(file);
+      const isPdf = mime === 'application/pdf';
+      setIsPdfFile(isPdf);
+      setSelectedFile(file);
+      setPreviewUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return !isPdf ? URL.createObjectURL(file) : null;
+      });
+    } catch (err) {
+      setSelectedFile(null);
+      setPreviewUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return null;
+      });
+      setIsPdfFile(false);
+      setExtractError(err instanceof Error ? err.message : 'Unsupported file selected.');
+    }
   };
 
   const startLiveCamera = async () => {
     setCameraError(null);
+    setExtractError(null);
+    setCameraReady(false);
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      setCameraError('Live camera preview is not supported in this browser. Use "Camera Photo / Upload" instead.');
+      setCameraError('Live camera preview is not supported in this browser. Use "Device Camera Shot" instead.');
       return;
     }
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: 'environment' }, width: { ideal: 1600 }, height: { ideal: 1200 } },
+        video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1440 } },
         audio: false,
       });
       streamRef.current = stream;
       setCameraActive(true);
-      window.setTimeout(() => {
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-        }
-      }, 50);
     } catch (err) {
       setCameraError(
         err instanceof Error
-          ? `Camera access unavailable (${err.message}). Please upload an image or use mobile camera upload below.`
+          ? `Camera access unavailable (${err.message}). Please upload an image or use Device Camera Shot below.`
           : 'Camera access denied or unavailable.'
       );
     }
@@ -106,27 +143,41 @@ export function DocumentCaptureModal({
 
   const capturePhotoFrame = () => {
     const video = videoRef.current;
-    if (!video || !video.videoWidth || !video.videoHeight) return;
+    if (!video || !video.videoWidth || !video.videoHeight) {
+      setCameraError('Camera stream is still warming up. Wait a second and tap Capture Photo again.');
+      return;
+    }
+
+    const maxEdge = Math.max(video.videoWidth, video.videoHeight);
+    const scale = maxEdge > 2048 ? 2048 / maxEdge : 1;
     const canvas = document.createElement('canvas');
-    canvas.width = video.videoWidth;
-    canvas.height = video.videoHeight;
+    canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
+    canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
+
     const ctx = canvas.getContext('2d');
-    if (!ctx) return;
+    if (!ctx) {
+      setCameraError('Could not access image canvas. Please upload a photo instead.');
+      return;
+    }
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
     canvas.toBlob(
       (blob) => {
-        if (!blob) return;
+        if (!blob) {
+          setCameraError('Failed to capture camera frame. Please try again or upload a file.');
+          return;
+        }
         const captured = new File([blob], `${mode}_${Date.now()}.jpg`, { type: 'image/jpeg' });
         handleSelectFile(captured);
       },
       'image/jpeg',
-      0.92
+      0.9
     );
   };
 
   const handleExtract = async () => {
     if (!selectedFile) return;
     setExtracting(true);
+    setExtractError(null);
     try {
       const result = await extractDocumentDetails({
         file: selectedFile,
@@ -137,7 +188,7 @@ export function DocumentCaptureModal({
       if (result.items.length === 0) {
         pushToast({
           title: 'No line items detected',
-          description: 'Please upload a clearer photo or bill where item names and quantities are readable.',
+          description: 'Please upload a clearer photo or PDF where item names and quantities are readable.',
           variant: 'warning',
         });
       } else {
@@ -150,9 +201,11 @@ export function DocumentCaptureModal({
       onExtracted(result, selectedFile);
       onClose();
     } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not read document details.';
+      setExtractError(msg);
       pushToast({
         title: 'Extraction failed',
-        description: err instanceof Error ? err.message : 'Could not read document details.',
+        description: msg,
         variant: 'error',
       });
     } finally {
@@ -199,7 +252,10 @@ export function DocumentCaptureModal({
               type="file"
               accept="image/*"
               capture="environment"
-              onChange={(e) => handleSelectFile(e.target.files?.[0] || null)}
+              onChange={(e) => {
+                handleSelectFile(e.target.files?.[0] || null);
+                e.currentTarget.value = '';
+              }}
               className="hidden"
             />
           </label>
@@ -209,8 +265,11 @@ export function DocumentCaptureModal({
             Upload Bill / PDF
             <input
               type="file"
-              accept="image/*,.pdf"
-              onChange={(e) => handleSelectFile(e.target.files?.[0] || null)}
+              accept="image/*,application/pdf,.pdf"
+              onChange={(e) => {
+                handleSelectFile(e.target.files?.[0] || null);
+                e.currentTarget.value = '';
+              }}
               className="hidden"
             />
           </label>
@@ -226,7 +285,21 @@ export function DocumentCaptureModal({
         {cameraActive && (
           <div className="space-y-3">
             <div className="relative bg-slate-950 rounded-xl overflow-hidden border border-slate-800 aspect-[4/3] flex items-center justify-center">
-              <video ref={videoRef} autoPlay playsInline muted className="w-full h-full object-contain" />
+              <video
+                ref={videoRef}
+                autoPlay
+                playsInline
+                muted
+                onLoadedMetadata={() => setCameraReady(true)}
+                onCanPlay={() => setCameraReady(true)}
+                className="w-full h-full object-contain"
+              />
+              {!cameraReady && (
+                <div className="absolute inset-0 flex items-center justify-center bg-slate-950/70 text-xs text-slate-200 gap-2">
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  Starting camera...
+                </div>
+              )}
             </div>
             <div className="flex items-center justify-between gap-3">
               <button
@@ -238,8 +311,9 @@ export function DocumentCaptureModal({
               </button>
               <button
                 type="button"
+                disabled={!cameraReady}
                 onClick={capturePhotoFrame}
-                className="inline-flex items-center gap-2 px-5 py-2 text-xs font-medium rounded-lg bg-amber-600 hover:bg-amber-700 text-white"
+                className="inline-flex items-center gap-2 px-5 py-2 text-xs font-medium rounded-lg bg-amber-600 hover:bg-amber-700 text-white disabled:opacity-50"
               >
                 <Camera className="w-4 h-4" />
                 Capture Photo
@@ -263,7 +337,13 @@ export function DocumentCaptureModal({
                 type="button"
                 onClick={() => {
                   setSelectedFile(null);
-                  setPreviewUrl(null);
+                  setPreviewUrl((prev) => {
+                    if (prev) URL.revokeObjectURL(prev);
+                    return null;
+                  });
+                  setPreviewLoadError(false);
+                  setIsPdfFile(false);
+                  setExtractError(null);
                 }}
                 className="inline-flex items-center gap-1 text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
               >
@@ -272,13 +352,20 @@ export function DocumentCaptureModal({
               </button>
             </div>
 
-            {previewUrl ? (
+            {previewUrl && !previewLoadError ? (
               <div className="max-h-72 overflow-hidden rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 flex items-center justify-center">
-                <img src={previewUrl} alt="Captured document preview" className="max-h-72 w-auto object-contain" />
+                <img
+                  src={previewUrl}
+                  alt="Captured document preview"
+                  onError={() => setPreviewLoadError(true)}
+                  className="max-h-72 w-auto object-contain"
+                />
               </div>
             ) : (
               <div className="py-8 text-center text-xs text-slate-500 dark:text-slate-400">
-                PDF document ready for automatic line-item extraction.
+                {isPdfFile
+                  ? 'PDF document ready for automatic line-item extraction.'
+                  : 'Image file ready for extraction (inline preview unsupported by this browser).'}
               </div>
             )}
           </div>
@@ -286,11 +373,28 @@ export function DocumentCaptureModal({
 
         {/* Empty Drop Zone */}
         {!cameraActive && !selectedFile && (
-          <label className="flex flex-col items-center justify-center gap-2 py-10 px-4 border-2 border-dashed border-slate-300 dark:border-slate-700 rounded-xl cursor-pointer hover:border-amber-500 bg-slate-50/70 dark:bg-slate-800/30 text-center">
+          <label
+            onDragOver={(e) => {
+              e.preventDefault();
+              setIsDragging(true);
+            }}
+            onDragLeave={() => setIsDragging(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setIsDragging(false);
+              const dropped = e.dataTransfer.files?.[0] || null;
+              handleSelectFile(dropped);
+            }}
+            className={`flex flex-col items-center justify-center gap-2 py-10 px-4 border-2 border-dashed rounded-xl cursor-pointer text-center transition-colors ${
+              isDragging
+                ? 'border-amber-500 bg-amber-50/70 dark:bg-amber-950/20'
+                : 'border-slate-300 dark:border-slate-700 hover:border-amber-500 bg-slate-50/70 dark:bg-slate-800/30'
+            }`}
+          >
             <FileUp className="w-7 h-7 text-slate-400" />
             <div className="text-xs">
               <p className="font-medium text-slate-800 dark:text-slate-200">
-                Choose an invoice image, delivery challan photo, or PDF
+                Choose or drop an invoice image, delivery challan photo, or PDF
               </p>
               <p className="text-slate-500 dark:text-slate-400 mt-0.5">
                 Supports JPG, PNG, WEBP, HEIC, or PDF up to 10 MB
@@ -298,11 +402,21 @@ export function DocumentCaptureModal({
             </div>
             <input
               type="file"
-              accept="image/*,.pdf"
-              onChange={(e) => handleSelectFile(e.target.files?.[0] || null)}
+              accept="image/*,application/pdf,.pdf"
+              onChange={(e) => {
+                handleSelectFile(e.target.files?.[0] || null);
+                e.currentTarget.value = '';
+              }}
               className="hidden"
             />
           </label>
+        )}
+
+        {extractError && (
+          <div className="flex items-start gap-2.5 p-3 rounded-lg border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/35 text-xs text-red-800 dark:text-red-300">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span className="leading-relaxed">{extractError}</span>
+          </div>
         )}
 
         <div className="flex items-center justify-end gap-3 pt-2 border-t border-slate-200 dark:border-slate-800 text-xs">
