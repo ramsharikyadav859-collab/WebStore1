@@ -197,7 +197,7 @@ export function StockMovementPage({ mode }: { mode: 'in' | 'out' }) {
             className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg whitespace-nowrap shrink-0"
           >
             <Camera className="w-4 h-4" />
-            Capture Photo Bill / Challan
+            Upload Bill / Challan (Excel / PDF / Photo)
           </button>
         )}
       </div>
@@ -576,8 +576,8 @@ export function StockMovementPage({ mode }: { mode: 'in' | 'out' }) {
       <DocumentCaptureModal
         open={captureOpen}
         mode="challan"
-        title="Capture Photo Bill / Delivery Challan for Stock In"
-        subtitle="Take a photo or upload a supplier bill/challan to auto-fill incoming items, quantities, and unit rates."
+        title="Upload or Capture Bill / Delivery Challan for Stock In"
+        subtitle="Upload an Excel/CSV sheet (.xlsx, .xls, .csv), PDF, or photo of a bill/challan to auto-fill incoming items, quantities, and rates."
         onClose={() => setCaptureOpen(false)}
         onExtracted={(result) => handleChallanExtracted(result)}
       />

@@ -321,7 +321,7 @@ export function PurchasesPage() {
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
             >
               <ReceiptText className="w-4 h-4 text-amber-600 dark:text-amber-400" />
-              Upload / Scan Bill
+              Upload / Scan Bill (Excel / PDF)
             </button>
             <button
               type="button"
@@ -329,7 +329,7 @@ export function PurchasesPage() {
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
             >
               <Camera className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-              Capture Requirement List
+              Requirement List (Photo / Excel)
             </button>
             <button
               type="button"
@@ -744,10 +744,10 @@ export function PurchasesPage() {
                     <label className="block font-medium mb-1">{t.purchases.uploadInvoice}</label>
                     <label className="flex items-center gap-2 px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-dashed border-slate-300 dark:border-slate-700 rounded-lg cursor-pointer hover:border-amber-500">
                       <FileUp className="w-4 h-4 text-slate-500" />
-                      <span className="truncate">{invoiceFile ? invoiceFile.name : 'Choose PDF or Image file...'}</span>
+                      <span className="truncate">{invoiceFile ? invoiceFile.name : 'Choose PDF, Excel, or Image file...'}</span>
                       <input
                         type="file"
-                        accept=".pdf,image/*"
+                        accept=".pdf,.xlsx,.xls,.csv,image/*"
                         onChange={(e) => {
                           setInvoiceFile(e.target.files?.[0] || null);
                           e.currentTarget.value = '';
@@ -828,13 +828,13 @@ export function PurchasesPage() {
         mode={captureMode || 'bill'}
         title={
           captureMode === 'requirement_list'
-            ? 'Capture Kitchen Requirement List Image'
+            ? 'Upload or Capture Kitchen Requirement List'
             : 'Upload or Capture Supplier Bill'
         }
         subtitle={
           captureMode === 'requirement_list'
-            ? 'Take a photo or upload a handwritten/printed requirement list to pre-fill items and quantities into New Purchase Entry.'
-            : 'Upload or photograph a supplier invoice/bill to automatically extract supplier, invoice number, items, quantities, and rates.'
+            ? 'Upload an Excel/CSV sheet, PDF, or photo of a requirement list to pre-fill items and quantities into New Purchase Entry.'
+            : 'Upload an Excel/CSV bill (.xlsx, .xls, .csv), PDF, or photo to auto-fill supplier, invoice number, items, quantities, and rates.'
         }
         onClose={() => setCaptureMode(null)}
         onExtracted={handleDocumentExtracted}

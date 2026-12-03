@@ -299,7 +299,7 @@ async function pageToBase64Payload(
   return { mimeType, base64Data, byteSize: blob.size };
 }
 
-function convertToCatalogUnit(params: {
+export function convertToCatalogUnit(params: {
   rawQty: number;
   extractedUnit: ItemUnit;
   targetUnit: ItemUnit;

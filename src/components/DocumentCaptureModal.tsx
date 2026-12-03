@@ -3,6 +3,8 @@ import {
   AlertCircle,
   Camera,
   Contrast,
+  Download,
+  FileSpreadsheet,
   FileText,
   FileUp,
   Loader2,
@@ -23,6 +25,11 @@ import {
   type ExtractedDocumentResult,
   type ExtractionSpeedProfile,
 } from '../services/documentExtractor';
+import {
+  downloadBillChallanExcelTemplate,
+  isExcelSpreadsheetFile,
+  parseExcelDocument,
+} from '../services/excelDocumentParser';
 
 interface DocumentCaptureModalProps {
   open: boolean;
@@ -38,6 +45,7 @@ interface CapturePageItem {
   file: File;
   isPdf: boolean;
   isHeic: boolean;
+  isExcel: boolean;
   previewUrl: string | null;
   previewError: boolean;
   rotationDeg: 0 | 90 | 180 | 270;
@@ -168,6 +176,21 @@ export function DocumentCaptureModal({
     const added: CapturePageItem[] = [];
     for (const file of incoming.slice(0, remainingSlots)) {
       try {
+        const isExcel = isExcelSpreadsheetFile(file);
+        if (isExcel) {
+          added.push({
+            id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+            file,
+            isPdf: false,
+            isHeic: false,
+            isExcel: true,
+            previewUrl: null,
+            previewError: false,
+            rotationDeg: 0,
+            scanEnhance: false,
+          });
+          continue;
+        }
         const mime = resolveSupportedMimeType(file);
         const isPdf = mime === 'application/pdf';
         const isHeic = mime === 'image/heic' || mime === 'image/heif';
@@ -176,6 +199,7 @@ export function DocumentCaptureModal({
           file,
           isPdf,
           isHeic,
+          isExcel: false,
           previewUrl: !isPdf ? URL.createObjectURL(file) : null,
           previewError: false,
           rotationDeg: 0,
@@ -208,7 +232,7 @@ export function DocumentCaptureModal({
 
   const regeneratePreview = async (pageId: string, nextRotation: 0 | 90 | 180 | 270, nextEnhance: boolean) => {
     const current = pagesRef.current.find((p) => p.id === pageId);
-    if (!current || current.isPdf || current.isHeic) return;
+    if (!current || current.isPdf || current.isHeic || current.isExcel) return;
 
     const { blob, transformed } = await renderTransformedImageBlob(current.file, {
       rotationDeg: nextRotation,
@@ -316,17 +340,45 @@ export function DocumentCaptureModal({
     setExtractError(null);
     const t0 = performance.now();
     try {
-      const result = await extractDocumentDetails({
-        pages: pages.map((p) => ({
-          file: p.file,
-          rotationDeg: p.rotationDeg,
-          scanEnhance: p.scanEnhance,
-        })),
-        mode,
-        speedProfile,
-        items,
-        suppliers,
-      });
+      const excelPages = pages.filter((p) => p.isExcel);
+      const mediaPages = pages.filter((p) => !p.isExcel);
+
+      const excelPromise =
+        excelPages.length > 0
+          ? Promise.all(excelPages.map((p) => parseExcelDocument({ file: p.file, mode, items, suppliers })))
+          : Promise.resolve([] as ExtractedDocumentResult[]);
+
+      const mediaPromise =
+        mediaPages.length > 0
+          ? extractDocumentDetails({
+              pages: mediaPages.map((p) => ({
+                file: p.file,
+                rotationDeg: p.rotationDeg,
+                scanEnhance: p.scanEnhance,
+              })),
+              mode,
+              speedProfile,
+              items,
+              suppliers,
+            })
+          : Promise.resolve(null as ExtractedDocumentResult | null);
+
+      const [excelResults, mediaResult] = await Promise.all([excelPromise, mediaPromise]);
+      const combinedSources: ExtractedDocumentResult[] = [
+        ...excelResults,
+        ...(mediaResult ? [mediaResult] : []),
+      ];
+
+      const result: ExtractedDocumentResult = {
+        supplierId: combinedSources.find((r) => r.supplierId)?.supplierId || '',
+        supplierName: combinedSources.find((r) => r.supplierName)?.supplierName || '',
+        invoiceNumber: combinedSources.find((r) => r.invoiceNumber)?.invoiceNumber || '',
+        documentDate: combinedSources.find((r) => r.documentDate)?.documentDate || '',
+        department: combinedSources.find((r) => r.department)?.department || '',
+        grandTotal: combinedSources.reduce((sum, r) => sum + (r.grandTotal || 0), 0),
+        remarks: combinedSources.map((r) => r.remarks).filter(Boolean).join(' · '),
+        items: combinedSources.flatMap((r) => r.items),
+      };
 
       const durationSec = ((performance.now() - t0) / 1000).toFixed(1);
       if (result.items.length === 0) {
@@ -357,6 +409,8 @@ export function DocumentCaptureModal({
     }
   };
 
+  const onlyExcelQueued = pages.length > 0 && pages.every((p) => p.isExcel);
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-3 sm:p-4">
       <div className="w-full max-w-2xl max-h-[calc(100dvh-1.5rem)] sm:max-h-[calc(100dvh-2rem)] overflow-y-auto bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
@@ -379,32 +433,49 @@ export function DocumentCaptureModal({
         </div>
 
         {/* Speed / Accuracy Profile Bar */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800 rounded-lg p-2.5 text-xs">
-          <div className="flex items-center gap-1.5 text-slate-700 dark:text-slate-300 font-medium px-1">
-            <Zap className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-            <span>Extraction Mode</span>
+        {onlyExcelQueued ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900 rounded-lg px-3 py-2 text-xs text-emerald-800 dark:text-emerald-300">
+            <span className="flex items-center gap-1.5 font-medium">
+              <FileSpreadsheet className="w-4 h-4" />
+              Excel / CSV Spreadsheet Parser · Instant Auto-Fill
+            </span>
+            <button
+              type="button"
+              onClick={() => downloadBillChallanExcelTemplate(mode)}
+              className="inline-flex items-center gap-1 font-medium underline hover:opacity-80"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Sample Template (.xlsx)
+            </button>
           </div>
-          <div className="grid grid-cols-3 gap-1.5">
-            {SPEED_OPTIONS.map((opt) => {
-              const selected = speedProfile === opt.id;
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => setSpeedProfile(opt.id)}
-                  title={opt.hint}
-                  className={`px-2.5 py-1.5 rounded-md font-medium transition-colors text-center ${
-                    selected
-                      ? 'bg-slate-900 dark:bg-amber-600 text-white'
-                      : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:border-amber-500'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              );
-            })}
+        ) : (
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800 rounded-lg p-2.5 text-xs">
+            <div className="flex items-center gap-1.5 text-slate-700 dark:text-slate-300 font-medium px-1">
+              <Zap className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+              <span>Extraction Mode</span>
+            </div>
+            <div className="grid grid-cols-3 gap-1.5">
+              {SPEED_OPTIONS.map((opt) => {
+                const selected = speedProfile === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setSpeedProfile(opt.id)}
+                    title={opt.hint}
+                    className={`px-2.5 py-1.5 rounded-md font-medium transition-colors text-center ${
+                      selected
+                        ? 'bg-slate-900 dark:bg-amber-600 text-white'
+                        : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:border-amber-500'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
-        </div>
+        )}
 
         {/* Capture / Upload Selector Bar */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
@@ -435,11 +506,11 @@ export function DocumentCaptureModal({
 
           <label className="flex items-center justify-center gap-2 px-3 py-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:border-amber-500 font-medium text-slate-800 dark:text-slate-200 cursor-pointer">
             <Upload className="w-4 h-4 text-slate-600 dark:text-slate-300" />
-            {pages.length > 0 ? 'Add Images / PDF' : 'Upload Bill / PDF'}
+            {pages.length > 0 ? 'Add Photo / PDF / Excel' : 'Upload Excel / PDF / Photo'}
             <input
               type="file"
               multiple
-              accept="image/*,application/pdf,.pdf"
+              accept="image/*,application/pdf,.pdf,.xlsx,.xls,.csv"
               onChange={(e) => {
                 addFiles(e.target.files);
                 e.currentTarget.value = '';
@@ -501,7 +572,11 @@ export function DocumentCaptureModal({
           <div className="border border-slate-200 dark:border-slate-800 rounded-xl p-3 bg-slate-50 dark:bg-slate-800/50 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <div className="flex items-center gap-2 min-w-0">
-                <FileText className="w-4 h-4 text-amber-600 shrink-0" />
+                {activePage.isExcel ? (
+                  <FileSpreadsheet className="w-4 h-4 text-emerald-600 shrink-0" />
+                ) : (
+                  <FileText className="w-4 h-4 text-amber-600 shrink-0" />
+                )}
                 <span className="font-medium truncate text-slate-900 dark:text-slate-100 max-w-[200px]">
                   {activePage.file.name}
                 </span>
@@ -511,7 +586,7 @@ export function DocumentCaptureModal({
               </div>
 
               <div className="flex items-center gap-1.5">
-                {!activePage.isPdf && !activePage.isHeic && (
+                {!activePage.isPdf && !activePage.isHeic && !activePage.isExcel && (
                   <>
                     <button
                       type="button"
@@ -563,9 +638,21 @@ export function DocumentCaptureModal({
               </div>
             ) : (
               <div className="py-8 text-center text-xs text-slate-500 dark:text-slate-400">
-                {activePage.isPdf
-                  ? 'PDF document ready for fast multi-line extraction.'
-                  : 'Image file ready for extraction (inline preview unsupported by this browser).'}
+                {activePage.isExcel ? (
+                  <div className="flex flex-col items-center gap-1.5">
+                    <FileSpreadsheet className="w-7 h-7 text-emerald-600 dark:text-emerald-400" />
+                    <span className="font-medium text-slate-700 dark:text-slate-200">
+                      Excel / CSV sheet ready for instant header &amp; line-item extraction.
+                    </span>
+                    <span className="text-[11px]">
+                      Reads Supplier, Invoice/Challan No, Date, Items, Quantities, Units, Rates, Discount % &amp; GST %.
+                    </span>
+                  </div>
+                ) : activePage.isPdf ? (
+                  'PDF document ready for fast multi-line extraction.'
+                ) : (
+                  'Image file ready for extraction (inline preview unsupported by this browser).'
+                )}
               </div>
             )}
 
@@ -586,7 +673,7 @@ export function DocumentCaptureModal({
                     <img src={p.previewUrl} alt={`Page ${idx + 1}`} className="w-full h-full object-cover" />
                   ) : (
                     <span className="text-slate-600 dark:text-slate-300 px-1 truncate">
-                      {p.isPdf ? 'PDF' : `P${idx + 1}`}
+                      {p.isExcel ? 'XLS' : p.isPdf ? 'PDF' : `P${idx + 1}`}
                     </span>
                   )}
                   <span className="absolute bottom-0.5 right-0.5 px-1 rounded bg-slate-900/80 text-white text-[9px] font-mono">
@@ -601,7 +688,7 @@ export function DocumentCaptureModal({
                   <input
                     type="file"
                     multiple
-                    accept="image/*,application/pdf,.pdf"
+                    accept="image/*,application/pdf,.pdf,.xlsx,.xls,.csv"
                     onChange={(e) => {
                       addFiles(e.target.files);
                       e.currentTarget.value = '';
@@ -616,43 +703,55 @@ export function DocumentCaptureModal({
 
         {/* Empty Drop Zone */}
         {!cameraActive && pages.length === 0 && (
-          <label
-            onDragOver={(e) => {
-              e.preventDefault();
-              setIsDragging(true);
-            }}
-            onDragLeave={() => setIsDragging(false)}
-            onDrop={(e) => {
-              e.preventDefault();
-              setIsDragging(false);
-              addFiles(e.dataTransfer.files);
-            }}
-            className={`flex flex-col items-center justify-center gap-2 py-10 px-4 border-2 border-dashed rounded-xl cursor-pointer text-center transition-colors ${
-              isDragging
-                ? 'border-amber-500 bg-amber-50/70 dark:bg-amber-950/20'
-                : 'border-slate-300 dark:border-slate-700 hover:border-amber-500 bg-slate-50/70 dark:bg-slate-800/30'
-            }`}
-          >
-            <FileUp className="w-7 h-7 text-slate-400" />
-            <div className="text-xs">
-              <p className="font-medium text-slate-800 dark:text-slate-200">
-                Choose or drop invoice images, delivery challans, or multi-page PDFs
-              </p>
-              <p className="text-slate-500 dark:text-slate-400 mt-0.5">
-                Supports up to {MAX_PAGES} pages (JPG, PNG, WEBP, HEIC, or PDF up to 15 MB)
-              </p>
-            </div>
-            <input
-              type="file"
-              multiple
-              accept="image/*,application/pdf,.pdf"
-              onChange={(e) => {
-                addFiles(e.target.files);
-                e.currentTarget.value = '';
+          <div className="space-y-2.5">
+            <label
+              onDragOver={(e) => {
+                e.preventDefault();
+                setIsDragging(true);
               }}
-              className="hidden"
-            />
-          </label>
+              onDragLeave={() => setIsDragging(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setIsDragging(false);
+                addFiles(e.dataTransfer.files);
+              }}
+              className={`flex flex-col items-center justify-center gap-2 py-9 px-4 border-2 border-dashed rounded-xl cursor-pointer text-center transition-colors ${
+                isDragging
+                  ? 'border-amber-500 bg-amber-50/70 dark:bg-amber-950/20'
+                  : 'border-slate-300 dark:border-slate-700 hover:border-amber-500 bg-slate-50/70 dark:bg-slate-800/30'
+              }`}
+            >
+              <FileUp className="w-7 h-7 text-slate-400" />
+              <div className="text-xs">
+                <p className="font-medium text-slate-800 dark:text-slate-200">
+                  Choose or drop Excel bills/challans (.xlsx, .xls, .csv), images, or PDFs
+                </p>
+                <p className="text-slate-500 dark:text-slate-400 mt-0.5">
+                  Supports up to {MAX_PAGES} files/pages (JPG, PNG, WEBP, HEIC, PDF, or Excel/CSV)
+                </p>
+              </div>
+              <input
+                type="file"
+                multiple
+                accept="image/*,application/pdf,.pdf,.xlsx,.xls,.csv"
+                onChange={(e) => {
+                  addFiles(e.target.files);
+                  e.currentTarget.value = '';
+                }}
+                className="hidden"
+              />
+            </label>
+            <div className="flex items-center justify-end">
+              <button
+                type="button"
+                onClick={() => downloadBillChallanExcelTemplate(mode)}
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-400 hover:underline"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Download Sample Excel Template (.xlsx)
+              </button>
+            </div>
+          </div>
         )}
 
         {extractError && (
@@ -665,9 +764,11 @@ export function DocumentCaptureModal({
         <div className="flex items-center justify-between gap-3 pt-2 border-t border-slate-200 dark:border-slate-800 text-xs">
           <span className="text-slate-500 dark:text-slate-400">
             {pages.length > 0
-              ? `${pages.length} page${pages.length === 1 ? '' : 's'} queued · ${
-                  SPEED_OPTIONS.find((s) => s.id === speedProfile)?.hint
-                }`
+              ? onlyExcelQueued
+                ? `${pages.length} spreadsheet${pages.length === 1 ? '' : 's'} queued · Instant Excel/CSV import`
+                : `${pages.length} file${pages.length === 1 ? '' : 's'} queued · ${
+                    SPEED_OPTIONS.find((s) => s.id === speedProfile)?.hint
+                  }`
               : 'Ready to capture or upload'}
           </span>
           <div className="flex items-center gap-2.5">
