@@ -1,11 +1,27 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AlertCircle, Camera, FileText, FileUp, Loader2, RefreshCw, Sparkles, Upload, X } from 'lucide-react';
+import {
+  AlertCircle,
+  Camera,
+  Contrast,
+  FileText,
+  FileUp,
+  Loader2,
+  Plus,
+  RotateCw,
+  Sparkles,
+  Trash2,
+  Upload,
+  X,
+  Zap,
+} from 'lucide-react';
 import { useApp } from '../contexts/AppContext';
 import {
   extractDocumentDetails,
+  renderTransformedImageBlob,
   resolveSupportedMimeType,
   type DocumentExtractionMode,
   type ExtractedDocumentResult,
+  type ExtractionSpeedProfile,
 } from '../services/documentExtractor';
 
 interface DocumentCaptureModalProps {
@@ -17,6 +33,29 @@ interface DocumentCaptureModalProps {
   onExtracted: (result: ExtractedDocumentResult, file: File) => void;
 }
 
+interface CapturePageItem {
+  id: string;
+  file: File;
+  isPdf: boolean;
+  isHeic: boolean;
+  previewUrl: string | null;
+  previewError: boolean;
+  rotationDeg: 0 | 90 | 180 | 270;
+  scanEnhance: boolean;
+}
+
+const MAX_PAGES = 6;
+
+const SPEED_OPTIONS: Array<{
+  id: ExtractionSpeedProfile;
+  label: string;
+  hint: string;
+}> = [
+  { id: 'fast', label: 'Turbo', hint: 'Instant printed bills' },
+  { id: 'balanced', label: 'Smart Fast', hint: 'Bills, PDFs & handwriting' },
+  { id: 'deep', label: 'Deep Scan', hint: 'Faint receipts & dense tables' },
+];
+
 export function DocumentCaptureModal({
   open,
   mode,
@@ -27,19 +66,22 @@ export function DocumentCaptureModal({
 }: DocumentCaptureModalProps) {
   const { items, suppliers, pushToast } = useApp();
 
-  const [selectedFile, setSelectedFile] = useState<File | null>(null);
-  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
-  const [previewLoadError, setPreviewLoadError] = useState(false);
-  const [isPdfFile, setIsPdfFile] = useState(false);
+  const [pages, setPages] = useState<CapturePageItem[]>([]);
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [speedProfile, setSpeedProfile] = useState<ExtractionSpeedProfile>('balanced');
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraReady, setCameraReady] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [extractError, setExtractError] = useState<string | null>(null);
   const [extracting, setExtracting] = useState(false);
+  const [elapsedSec, setElapsedSec] = useState(0);
   const [isDragging, setIsDragging] = useState(false);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const pagesRef = useRef<CapturePageItem[]>([]);
+
+  pagesRef.current = pages;
 
   const stopCamera = () => {
     if (streamRef.current) {
@@ -53,19 +95,22 @@ export function DocumentCaptureModal({
     setCameraActive(false);
   };
 
+  const revokeAllPreviews = (list: CapturePageItem[]) => {
+    list.forEach((p) => {
+      if (p.previewUrl) URL.revokeObjectURL(p.previewUrl);
+    });
+  };
+
   useEffect(() => {
     if (!open) {
       stopCamera();
-      setSelectedFile(null);
-      setPreviewUrl((prev) => {
-        if (prev) URL.revokeObjectURL(prev);
-        return null;
-      });
-      setPreviewLoadError(false);
-      setIsPdfFile(false);
+      revokeAllPreviews(pagesRef.current);
+      setPages([]);
+      setActiveIndex(0);
       setCameraError(null);
       setExtractError(null);
       setExtracting(false);
+      setElapsedSec(0);
       setIsDragging(false);
     }
   }, [open]);
@@ -75,46 +120,135 @@ export function DocumentCaptureModal({
       const video = videoRef.current;
       video.srcObject = streamRef.current;
       void video.play().catch(() => {
-        // Browsers with strict autoplay still unlock once playsInline + muted are set
+        // playsInline + muted unlocks autoplay cleanly
       });
     }
   }, [cameraActive]);
+
+  useEffect(() => {
+    if (!extracting) {
+      setElapsedSec(0);
+      return;
+    }
+    const startedAt = Date.now();
+    const timer = window.setInterval(() => {
+      setElapsedSec((Date.now() - startedAt) / 1000);
+    }, 100);
+    return () => window.clearInterval(timer);
+  }, [extracting]);
 
   useEffect(() => {
     return () => {
       if (streamRef.current) {
         streamRef.current.getTracks().forEach((track) => track.stop());
       }
+      revokeAllPreviews(pagesRef.current);
     };
   }, []);
 
   if (!open) return null;
 
-  const handleSelectFile = (file: File | null) => {
-    if (!file) return;
+  const activePage = pages[activeIndex] || pages[0] || null;
+
+  const addFiles = (fileList: FileList | File[] | null) => {
+    if (!fileList) return;
+    const incoming = Array.from(fileList);
+    if (incoming.length === 0) return;
+
     stopCamera();
     setCameraError(null);
     setExtractError(null);
-    setPreviewLoadError(false);
 
-    try {
-      const mime = resolveSupportedMimeType(file);
-      const isPdf = mime === 'application/pdf';
-      setIsPdfFile(isPdf);
-      setSelectedFile(file);
-      setPreviewUrl((prev) => {
-        if (prev) URL.revokeObjectURL(prev);
-        return !isPdf ? URL.createObjectURL(file) : null;
-      });
-    } catch (err) {
-      setSelectedFile(null);
-      setPreviewUrl((prev) => {
-        if (prev) URL.revokeObjectURL(prev);
-        return null;
-      });
-      setIsPdfFile(false);
-      setExtractError(err instanceof Error ? err.message : 'Unsupported file selected.');
+    const remainingSlots = MAX_PAGES - pagesRef.current.length;
+    if (remainingSlots <= 0) {
+      setExtractError(`Maximum ${MAX_PAGES} pages supported per extraction.`);
+      return;
     }
+
+    const added: CapturePageItem[] = [];
+    for (const file of incoming.slice(0, remainingSlots)) {
+      try {
+        const mime = resolveSupportedMimeType(file);
+        const isPdf = mime === 'application/pdf';
+        const isHeic = mime === 'image/heic' || mime === 'image/heif';
+        added.push({
+          id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          file,
+          isPdf,
+          isHeic,
+          previewUrl: !isPdf ? URL.createObjectURL(file) : null,
+          previewError: false,
+          rotationDeg: 0,
+          scanEnhance: false,
+        });
+      } catch (err) {
+        setExtractError(err instanceof Error ? err.message : 'Unsupported file selected.');
+      }
+    }
+
+    if (added.length > 0) {
+      setPages((prev) => {
+        const next = [...prev, ...added];
+        setActiveIndex(prev.length);
+        return next;
+      });
+    }
+  };
+
+  const removePage = (id: string) => {
+    setPages((prev) => {
+      const target = prev.find((p) => p.id === id);
+      if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
+      const next = prev.filter((p) => p.id !== id);
+      setActiveIndex((idx) => Math.max(0, Math.min(idx, next.length - 1)));
+      return next;
+    });
+    setExtractError(null);
+  };
+
+  const regeneratePreview = async (pageId: string, nextRotation: 0 | 90 | 180 | 270, nextEnhance: boolean) => {
+    const current = pagesRef.current.find((p) => p.id === pageId);
+    if (!current || current.isPdf || current.isHeic) return;
+
+    const { blob, transformed } = await renderTransformedImageBlob(current.file, {
+      rotationDeg: nextRotation,
+      scanEnhance: nextEnhance,
+      maxDimension: 1200,
+      quality: 0.85,
+    });
+
+    const nextUrl = transformed ? URL.createObjectURL(blob) : URL.createObjectURL(current.file);
+    setPages((prev) =>
+      prev.map((p) => {
+        if (p.id !== pageId) return p;
+        if (p.previewUrl) URL.revokeObjectURL(p.previewUrl);
+        return {
+          ...p,
+          rotationDeg: nextRotation,
+          scanEnhance: nextEnhance,
+          previewUrl: nextUrl,
+          previewError: false,
+        };
+      })
+    );
+  };
+
+  const handleRotateActive = () => {
+    if (!activePage || activePage.isPdf || activePage.isHeic) return;
+    const nextRotation = (((activePage.rotationDeg + 90) % 360) as 0 | 90 | 180 | 270);
+    setPages((prev) =>
+      prev.map((p) => (p.id === activePage.id ? { ...p, rotationDeg: nextRotation } : p))
+    );
+    void regeneratePreview(activePage.id, nextRotation, activePage.scanEnhance);
+  };
+
+  const handleToggleScanEnhance = () => {
+    if (!activePage || activePage.isPdf || activePage.isHeic) return;
+    const nextEnhance = !activePage.scanEnhance;
+    setPages((prev) =>
+      prev.map((p) => (p.id === activePage.id ? { ...p, scanEnhance: nextEnhance } : p))
+    );
+    void regeneratePreview(activePage.id, activePage.rotationDeg, nextEnhance);
   };
 
   const startLiveCamera = async () => {
@@ -149,7 +283,7 @@ export function DocumentCaptureModal({
     }
 
     const maxEdge = Math.max(video.videoWidth, video.videoHeight);
-    const scale = maxEdge > 2048 ? 2048 / maxEdge : 1;
+    const scale = maxEdge > 1800 ? 1800 / maxEdge : 1;
     const canvas = document.createElement('canvas');
     canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
     canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
@@ -166,39 +300,49 @@ export function DocumentCaptureModal({
           setCameraError('Failed to capture camera frame. Please try again or upload a file.');
           return;
         }
-        const captured = new File([blob], `${mode}_${Date.now()}.jpg`, { type: 'image/jpeg' });
-        handleSelectFile(captured);
+        const captured = new File([blob], `${mode}_p${pagesRef.current.length + 1}_${Date.now()}.jpg`, {
+          type: 'image/jpeg',
+        });
+        addFiles([captured]);
       },
       'image/jpeg',
-      0.9
+      0.88
     );
   };
 
   const handleExtract = async () => {
-    if (!selectedFile) return;
+    if (pages.length === 0) return;
     setExtracting(true);
     setExtractError(null);
+    const t0 = performance.now();
     try {
       const result = await extractDocumentDetails({
-        file: selectedFile,
+        pages: pages.map((p) => ({
+          file: p.file,
+          rotationDeg: p.rotationDeg,
+          scanEnhance: p.scanEnhance,
+        })),
         mode,
+        speedProfile,
         items,
         suppliers,
       });
+
+      const durationSec = ((performance.now() - t0) / 1000).toFixed(1);
       if (result.items.length === 0) {
         pushToast({
           title: 'No line items detected',
-          description: 'Please upload a clearer photo or PDF where item names and quantities are readable.',
+          description: 'Try toggling Enhance Contrast or Deep Scan if the bill text is faint or handwritten.',
           variant: 'warning',
         });
       } else {
         pushToast({
-          title: `Extracted ${result.items.length} item${result.items.length === 1 ? '' : 's'}`,
+          title: `Extracted ${result.items.length} item${result.items.length === 1 ? '' : 's'} in ${durationSec}s`,
           description: 'Review the auto-filled details and make any adjustments before saving.',
           variant: 'success',
         });
       }
-      onExtracted(result, selectedFile);
+      onExtracted(result, pages[0].file);
       onClose();
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Could not read document details.';
@@ -215,7 +359,7 @@ export function DocumentCaptureModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4 overflow-y-auto">
-      <div className="w-full max-w-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-5 my-8">
+      <div className="w-full max-w-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4 my-8">
         <div className="flex items-start justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
           <div>
             <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
@@ -234,15 +378,44 @@ export function DocumentCaptureModal({
           </button>
         </div>
 
-        {/* Action Selector Bar */}
+        {/* Speed / Accuracy Profile Bar */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800 rounded-lg p-2.5 text-xs">
+          <div className="flex items-center gap-1.5 text-slate-700 dark:text-slate-300 font-medium px-1">
+            <Zap className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+            <span>Extraction Mode</span>
+          </div>
+          <div className="grid grid-cols-3 gap-1.5">
+            {SPEED_OPTIONS.map((opt) => {
+              const selected = speedProfile === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setSpeedProfile(opt.id)}
+                  title={opt.hint}
+                  className={`px-2.5 py-1.5 rounded-md font-medium transition-colors text-center ${
+                    selected
+                      ? 'bg-slate-900 dark:bg-amber-600 text-white'
+                      : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:border-amber-500'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Capture / Upload Selector Bar */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
           <button
             type="button"
             onClick={() => void startLiveCamera()}
-            className="flex items-center justify-center gap-2 px-3 py-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:border-amber-500 font-medium text-slate-800 dark:text-slate-200"
+            disabled={pages.length >= MAX_PAGES}
+            className="flex items-center justify-center gap-2 px-3 py-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:border-amber-500 font-medium text-slate-800 dark:text-slate-200 disabled:opacity-50"
           >
             <Camera className="w-4 h-4 text-amber-600 dark:text-amber-400" />
-            Live Camera Capture
+            {pages.length > 0 ? 'Snap Another Page' : 'Live Camera Capture'}
           </button>
 
           <label className="flex items-center justify-center gap-2 px-3 py-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:border-amber-500 font-medium text-slate-800 dark:text-slate-200 cursor-pointer">
@@ -253,7 +426,7 @@ export function DocumentCaptureModal({
               accept="image/*"
               capture="environment"
               onChange={(e) => {
-                handleSelectFile(e.target.files?.[0] || null);
+                addFiles(e.target.files);
                 e.currentTarget.value = '';
               }}
               className="hidden"
@@ -262,12 +435,13 @@ export function DocumentCaptureModal({
 
           <label className="flex items-center justify-center gap-2 px-3 py-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:border-amber-500 font-medium text-slate-800 dark:text-slate-200 cursor-pointer">
             <Upload className="w-4 h-4 text-slate-600 dark:text-slate-300" />
-            Upload Bill / PDF
+            {pages.length > 0 ? 'Add Images / PDF' : 'Upload Bill / PDF'}
             <input
               type="file"
+              multiple
               accept="image/*,application/pdf,.pdf"
               onChange={(e) => {
-                handleSelectFile(e.target.files?.[0] || null);
+                addFiles(e.target.files);
                 e.currentTarget.value = '';
               }}
               className="hidden"
@@ -316,63 +490,132 @@ export function DocumentCaptureModal({
                 className="inline-flex items-center gap-2 px-5 py-2 text-xs font-medium rounded-lg bg-amber-600 hover:bg-amber-700 text-white disabled:opacity-50"
               >
                 <Camera className="w-4 h-4" />
-                Capture Photo
+                Capture Page {pages.length + 1}
               </button>
             </div>
           </div>
         )}
 
-        {/* File Preview */}
-        {!cameraActive && selectedFile && (
+        {/* Active Page Preview & Enhancement Toolbar */}
+        {!cameraActive && activePage && (
           <div className="border border-slate-200 dark:border-slate-800 rounded-xl p-3 bg-slate-50 dark:bg-slate-800/50 space-y-3">
-            <div className="flex items-center justify-between text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <div className="flex items-center gap-2 min-w-0">
                 <FileText className="w-4 h-4 text-amber-600 shrink-0" />
-                <span className="font-medium truncate text-slate-900 dark:text-slate-100">{selectedFile.name}</span>
+                <span className="font-medium truncate text-slate-900 dark:text-slate-100 max-w-[200px]">
+                  {activePage.file.name}
+                </span>
                 <span className="font-mono tabular-nums text-slate-500 shrink-0">
-                  ({(selectedFile.size / 1024).toFixed(0)} KB)
+                  ({(activePage.file.size / 1024).toFixed(0)} KB)
                 </span>
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectedFile(null);
-                  setPreviewUrl((prev) => {
-                    if (prev) URL.revokeObjectURL(prev);
-                    return null;
-                  });
-                  setPreviewLoadError(false);
-                  setIsPdfFile(false);
-                  setExtractError(null);
-                }}
-                className="inline-flex items-center gap-1 text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
-              >
-                <RefreshCw className="w-3.5 h-3.5" />
-                Change
-              </button>
+
+              <div className="flex items-center gap-1.5">
+                {!activePage.isPdf && !activePage.isHeic && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={handleRotateActive}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:border-amber-500"
+                      title="Rotate 90° clockwise"
+                    >
+                      <RotateCw className="w-3.5 h-3.5" />
+                      Rotate
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleToggleScanEnhance}
+                      className={`inline-flex items-center gap-1 px-2 py-1 rounded border transition-colors ${
+                        activePage.scanEnhance
+                          ? 'border-amber-600 bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 font-medium'
+                          : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:border-amber-500'
+                      }`}
+                      title="Boost text contrast for faint or shadowed camera shots"
+                    >
+                      <Contrast className="w-3.5 h-3.5" />
+                      Enhance
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={() => removePage(activePage.id)}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-red-600 hover:border-red-400"
+                  title="Remove page"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
 
-            {previewUrl && !previewLoadError ? (
+            {activePage.previewUrl && !activePage.previewError ? (
               <div className="max-h-72 overflow-hidden rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 flex items-center justify-center">
                 <img
-                  src={previewUrl}
+                  src={activePage.previewUrl}
                   alt="Captured document preview"
-                  onError={() => setPreviewLoadError(true)}
+                  onError={() =>
+                    setPages((prev) =>
+                      prev.map((p) => (p.id === activePage.id ? { ...p, previewError: true } : p))
+                    )
+                  }
                   className="max-h-72 w-auto object-contain"
                 />
               </div>
             ) : (
               <div className="py-8 text-center text-xs text-slate-500 dark:text-slate-400">
-                {isPdfFile
-                  ? 'PDF document ready for automatic line-item extraction.'
+                {activePage.isPdf
+                  ? 'PDF document ready for fast multi-line extraction.'
                   : 'Image file ready for extraction (inline preview unsupported by this browser).'}
               </div>
             )}
+
+            {/* Multi-Page Thumbnails */}
+            <div className="flex items-center gap-2 overflow-x-auto pt-1">
+              {pages.map((p, idx) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => setActiveIndex(idx)}
+                  className={`relative shrink-0 w-14 h-14 rounded-lg border overflow-hidden flex items-center justify-center text-[10px] font-medium ${
+                    idx === activeIndex
+                      ? 'border-amber-600 ring-2 ring-amber-500/30 bg-white dark:bg-slate-900'
+                      : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 opacity-75 hover:opacity-100'
+                  }`}
+                >
+                  {p.previewUrl && !p.previewError ? (
+                    <img src={p.previewUrl} alt={`Page ${idx + 1}`} className="w-full h-full object-cover" />
+                  ) : (
+                    <span className="text-slate-600 dark:text-slate-300 px-1 truncate">
+                      {p.isPdf ? 'PDF' : `P${idx + 1}`}
+                    </span>
+                  )}
+                  <span className="absolute bottom-0.5 right-0.5 px-1 rounded bg-slate-900/80 text-white text-[9px] font-mono">
+                    {idx + 1}
+                  </span>
+                </button>
+              ))}
+              {pages.length < MAX_PAGES && (
+                <label className="shrink-0 w-14 h-14 rounded-lg border border-dashed border-slate-300 dark:border-slate-700 hover:border-amber-500 flex flex-col items-center justify-center gap-0.5 text-[10px] text-slate-500 cursor-pointer">
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add</span>
+                  <input
+                    type="file"
+                    multiple
+                    accept="image/*,application/pdf,.pdf"
+                    onChange={(e) => {
+                      addFiles(e.target.files);
+                      e.currentTarget.value = '';
+                    }}
+                    className="hidden"
+                  />
+                </label>
+              )}
+            </div>
           </div>
         )}
 
         {/* Empty Drop Zone */}
-        {!cameraActive && !selectedFile && (
+        {!cameraActive && pages.length === 0 && (
           <label
             onDragOver={(e) => {
               e.preventDefault();
@@ -382,8 +625,7 @@ export function DocumentCaptureModal({
             onDrop={(e) => {
               e.preventDefault();
               setIsDragging(false);
-              const dropped = e.dataTransfer.files?.[0] || null;
-              handleSelectFile(dropped);
+              addFiles(e.dataTransfer.files);
             }}
             className={`flex flex-col items-center justify-center gap-2 py-10 px-4 border-2 border-dashed rounded-xl cursor-pointer text-center transition-colors ${
               isDragging
@@ -394,17 +636,18 @@ export function DocumentCaptureModal({
             <FileUp className="w-7 h-7 text-slate-400" />
             <div className="text-xs">
               <p className="font-medium text-slate-800 dark:text-slate-200">
-                Choose or drop an invoice image, delivery challan photo, or PDF
+                Choose or drop invoice images, delivery challans, or multi-page PDFs
               </p>
               <p className="text-slate-500 dark:text-slate-400 mt-0.5">
-                Supports JPG, PNG, WEBP, HEIC, or PDF up to 10 MB
+                Supports up to {MAX_PAGES} pages (JPG, PNG, WEBP, HEIC, or PDF up to 15 MB)
               </p>
             </div>
             <input
               type="file"
+              multiple
               accept="image/*,application/pdf,.pdf"
               onChange={(e) => {
-                handleSelectFile(e.target.files?.[0] || null);
+                addFiles(e.target.files);
                 e.currentTarget.value = '';
               }}
               className="hidden"
@@ -419,32 +662,41 @@ export function DocumentCaptureModal({
           </div>
         )}
 
-        <div className="flex items-center justify-end gap-3 pt-2 border-t border-slate-200 dark:border-slate-800 text-xs">
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-4 py-2 rounded-lg bg-slate-100 dark:bg-slate-800 font-medium text-slate-700 dark:text-slate-300"
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            disabled={!selectedFile || extracting}
-            onClick={() => void handleExtract()}
-            className="inline-flex items-center gap-2 px-5 py-2 rounded-lg bg-slate-900 dark:bg-amber-600 text-white font-medium hover:opacity-90 disabled:opacity-50"
-          >
-            {extracting ? (
-              <>
-                <Loader2 className="w-4 h-4 animate-spin" />
-                Reading Document...
-              </>
-            ) : (
-              <>
-                <Sparkles className="w-4 h-4" />
-                Extract &amp; Auto-Fill
-              </>
-            )}
-          </button>
+        <div className="flex items-center justify-between gap-3 pt-2 border-t border-slate-200 dark:border-slate-800 text-xs">
+          <span className="text-slate-500 dark:text-slate-400">
+            {pages.length > 0
+              ? `${pages.length} page${pages.length === 1 ? '' : 's'} queued · ${
+                  SPEED_OPTIONS.find((s) => s.id === speedProfile)?.hint
+                }`
+              : 'Ready to capture or upload'}
+          </span>
+          <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 rounded-lg bg-slate-100 dark:bg-slate-800 font-medium text-slate-700 dark:text-slate-300"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={pages.length === 0 || extracting}
+              onClick={() => void handleExtract()}
+              className="inline-flex items-center gap-2 px-5 py-2 rounded-lg bg-slate-900 dark:bg-amber-600 text-white font-medium hover:opacity-90 disabled:opacity-50"
+            >
+              {extracting ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>Extracting ({elapsedSec.toFixed(1)}s)...</span>
+                </>
+              ) : (
+                <>
+                  <Sparkles className="w-4 h-4" />
+                  <span>Extract &amp; Auto-Fill</span>
+                </>
+              )}
+            </button>
+          </div>
         </div>
       </div>
     </div>

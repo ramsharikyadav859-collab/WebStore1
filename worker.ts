@@ -23,10 +23,17 @@ interface SupplierHint {
   name: string;
 }
 
-interface ExtractDocumentBody {
-  mode?: string;
+interface DocumentPartInput {
   mimeType?: string;
   base64Data?: string;
+}
+
+interface ExtractDocumentBody {
+  mode?: string;
+  speedProfile?: string;
+  mimeType?: string;
+  base64Data?: string;
+  documents?: DocumentPartInput[];
   catalogItems?: CatalogHint[];
   suppliers?: SupplierHint[];
 }
@@ -48,7 +55,8 @@ const ALLOWED_MIME_TYPES = new Set([
 ]);
 
 const ALLOWED_MODES = new Set(['bill', 'challan', 'requirement_list']);
-const MAX_PAYLOAD_BYTES = 10 * 1024 * 1024;
+const MAX_PAYLOAD_BYTES = 15 * 1024 * 1024;
+const MAX_DOCUMENTS_PER_REQUEST = 6;
 
 let cachedJwks: { keys: JwkEntry[]; expiresAt: number } | null = null;
 
@@ -190,42 +198,45 @@ async function verifyFirebaseIdToken(token: string, projectId: string): Promise<
   }
 }
 
-function getPromptForMode(mode: string, catalogText: string, supplierText: string): string {
-  const sharedContext = `
-You are an expert hotel kitchen procurement & inventory clerk reading Indian wholesale grocery documents (printed GST invoices, supplier bills, delivery challans, and handwritten/printed kitchen requirement lists in English or Hindi/Hinglish).
-
-EXISTING HOTEL GROCERY CATALOG (match extracted lines to the closest itemId when confident, otherwise leave matchedItemId empty ""):
-${catalogText || '(No catalog items yet)'}
-
-EXISTING SUPPLIERS (match supplierName to exact existing name if clearly the same vendor):
-${supplierText || '(No suppliers yet)'}
-
-VALID UNITS: kg, g, L, ml, pcs, pack, box, dozen, tin, bag.
-Normalize extracted unit strings to one of those exact values when possible (e.g., kgs/kilogram -> kg, ltr/liters -> L, nos/pieces -> pcs, pkt -> pack).
-If a date appears, convert it to YYYY-MM-DD format. If no year/date is visible, return "".
-Ensure all numbers (quantity, rate, discountPct, gstPct) are numeric >= 0.
-Always return an items array (even if empty when unreadable).
-`;
+function getSystemInstruction(mode: string): string {
+  const base = `You are a fast, high-accuracy hotel kitchen procurement & inventory OCR engine reading Indian wholesale grocery documents (printed GST invoices, thermal receipts, supplier bills, delivery challans, multi-page PDFs, and handwritten English/Hindi/Hinglish requirement lists).
+RULES:
+- Match each line item to the closest catalog itemId in matchedItemId if confident, else "".
+- Match supplierName to the exact existing supplier name if clearly the same vendor.
+- VALID UNITS ONLY: kg, g, L, ml, pcs, pack, box, dozen, tin, bag. Normalize synonyms (kgs/kilo->kg, gm->g, ltr/litre->L, nos/pc->pcs, pkt->pack, carton->box, bori/sack->bag).
+- Convert dates to YYYY-MM-DD (or "" if not visible).
+- All numeric fields (quantity, rate, lineTotal, discountPct, gstPct, grandTotal) must be numeric >= 0.
+- Always return items array in reading order across all provided pages/images without duplicates.`;
 
   if (mode === 'requirement_list') {
-    return `${sharedContext}
-TASK: Extract every requested grocery item and quantity from this kitchen REQUIREMENT LIST image/document so a Purchase Entry can be pre-filled.
-- For handwritten Hindi/English/Hinglish lists (e.g., "Pyaz 20 kg", "Basmati chawal 2 bag", "Ghee 15L"), extract clean English item name in rawName, match matchedItemId from the catalog if possible, and extract quantity & unit.
-- If a rate/price is not shown on a requirement list, set rate to 0 (the app will fill catalog default rate).
-- Extract department/kitchen name (e.g. Main Kitchen, Banquet Kitchen) into department if mentioned.`;
+    return `${base}
+MODE: Kitchen REQUIREMENT LIST. Translate/transliterate Hindi/Hinglish item names cleanly (e.g., Pyaz -> Onion, Tamatar -> Tomato, Chawal -> Rice, Tel -> Oil) in rawName, extract quantity & unit, set rate to 0 if unpriced, and extract kitchen/department into department.`;
   }
-
   if (mode === 'challan') {
-    return `${sharedContext}
-TASK: Extract incoming delivery details from this BILL / DELIVERY CHALLAN image/PDF so Stock In entries can be recorded.
-- Extract supplierName, challan/bill number into invoiceNumber, delivery date into documentDate (YYYY-MM-DD), and any challan/vehicle/delivery notes into remarks.
-- Extract every received item row: rawName, matchedItemId, quantity, unit, unit rate (in INR; if only line total and quantity are given, compute unit rate = lineTotal / quantity), and line remarks.`;
+    return `${base}
+MODE: Delivery CHALLAN / Stock In receipt. Extract supplierName, challan/bill number into invoiceNumber, delivery date into documentDate, vehicle/delivery notes into remarks, and every received row with quantity, unit, unit rate (compute lineTotal/quantity if only total is printed), and lineTotal.`;
   }
+  return `${base}
+MODE: Supplier PURCHASE INVOICE / BILL. Extract supplierName, invoiceNumber, invoice date into documentDate, grandTotal, payment/delivery notes into remarks, and every billed row with quantity, unit, unit rate before tax (or compute lineTotal/quantity when only total is printed), lineTotal, discountPct (0 if none), and gstPct (0 if none).`;
+}
 
-  return `${sharedContext}
-TASK: Extract structured purchase invoice / bill details from this SUPPLIER BILL image/PDF so a Purchase Entry can be auto-filled.
-- Extract supplierName, invoiceNumber, invoice date into documentDate (YYYY-MM-DD), and any payment/delivery notes into remarks.
-- Extract every billed line item: rawName, matchedItemId, quantity, unit, rate (unit price in INR before GST if itemized, or compute unit rate = amount / quantity when only amount is shown), discountPct (0 if none), gstPct (0 if none or tax-exempt), and remarks.`;
+function buildContextPrompt(catalogText: string, supplierText: string, pageCount: number): string {
+  return `Extract all data from the attached ${pageCount} document page(s).
+CATALOG (id|code|name|hi|unit|rate):
+${catalogText || '(empty)'}
+
+SUPPLIERS:
+${supplierText || '(empty)'}`;
+}
+
+function resolveModelConfig(speedProfile: string): { model: string; thinkingLevel: 'MINIMAL' | 'LOW' | 'MEDIUM' } {
+  if (speedProfile === 'fast') {
+    return { model: 'gemini-3.1-flash-lite', thinkingLevel: 'MINIMAL' };
+  }
+  if (speedProfile === 'deep') {
+    return { model: 'gemini-4-hydrogen', thinkingLevel: 'MEDIUM' };
+  }
+  return { model: 'gemini-4-hydrogen', thinkingLevel: 'LOW' };
 }
 
 async function handleExtractDocument(request: Request, env: WorkerEnv): Promise<Response> {
@@ -266,27 +277,44 @@ async function handleExtractDocument(request: Request, env: WorkerEnv): Promise<
     }
 
     const mode = typeof body.mode === 'string' ? body.mode.trim() : '';
-    const rawMime = typeof body.mimeType === 'string' ? body.mimeType : '';
-    const mimeType = normalizeMimeType(rawMime);
-    const base64Data = typeof body.base64Data === 'string' ? body.base64Data.replace(/\s+/g, '') : '';
+    const speedProfile = typeof body.speedProfile === 'string' ? body.speedProfile.trim().toLowerCase() : 'balanced';
 
     if (!ALLOWED_MODES.has(mode)) {
       return jsonResponse({ error: 'Invalid extraction mode.' }, 400);
     }
-    if (!ALLOWED_MIME_TYPES.has(mimeType)) {
-      return jsonResponse(
-        { error: 'Unsupported file type. Upload a JPG, PNG, WEBP, HEIC image or PDF.' },
-        400
-      );
-    }
-    if (!base64Data) {
-      return jsonResponse({ error: 'Empty document payload.' }, 400);
+
+    const rawDocs: DocumentPartInput[] =
+      Array.isArray(body.documents) && body.documents.length > 0
+        ? body.documents.slice(0, MAX_DOCUMENTS_PER_REQUEST)
+        : [{ mimeType: body.mimeType, base64Data: body.base64Data }];
+
+    const normalizedDocs: Array<{ mimeType: string; data: string }> = [];
+    let totalEstimatedBytes = 0;
+
+    for (const doc of rawDocs) {
+      const mimeType = normalizeMimeType(typeof doc.mimeType === 'string' ? doc.mimeType : '');
+      const base64Data = typeof doc.base64Data === 'string' ? doc.base64Data.replace(/\s+/g, '') : '';
+
+      if (!ALLOWED_MIME_TYPES.has(mimeType)) {
+        return jsonResponse(
+          { error: 'Unsupported file type. Upload a JPG, PNG, WEBP, HEIC image or PDF.' },
+          400
+        );
+      }
+      if (!base64Data) {
+        return jsonResponse({ error: 'Empty document payload.' }, 400);
+      }
+
+      totalEstimatedBytes += Math.floor((base64Data.length * 3) / 4);
+      normalizedDocs.push({ mimeType, data: base64Data });
     }
 
-    const estimatedBytes = Math.floor((base64Data.length * 3) / 4);
-    if (estimatedBytes > MAX_PAYLOAD_BYTES) {
+    if (normalizedDocs.length === 0) {
+      return jsonResponse({ error: 'No document pages provided.' }, 400);
+    }
+    if (totalEstimatedBytes > MAX_PAYLOAD_BYTES) {
       return jsonResponse(
-        { error: 'File exceeds the 10 MB limit. Please upload a smaller image or PDF.' },
+        { error: 'Documents exceed the 15 MB limit. Please upload smaller files or fewer pages.' },
         413
       );
     }
@@ -297,79 +325,99 @@ async function handleExtractDocument(request: Request, env: WorkerEnv): Promise<
     const catalogText = catalogHints
       .map(
         (it) =>
-          `${String(it.itemId).slice(0, 80)} | ${String(it.itemCode || '').slice(0, 40)} | ${String(it.name || '').slice(0, 120)}${
-            it.nameHi ? ` (${String(it.nameHi).slice(0, 80)})` : ''
-          } | unit:${String(it.unit || 'kg').slice(0, 16)} | lastRate:${Number(it.lastPurchaseRate) || 0}`
+          `${String(it.itemId).slice(0, 60)}|${String(it.itemCode || '').slice(0, 24)}|${String(it.name || '').slice(0, 80)}|${String(it.nameHi || '').slice(0, 40)}|${String(it.unit || 'kg').slice(0, 10)}|${Number(it.lastPurchaseRate) || 0}`
       )
       .join('\n');
 
     const supplierText = supplierHints
-      .map((s) => `${String(s.supplierId).slice(0, 80)} | ${String(s.name || '').slice(0, 120)}`)
-      .join('\n');
+      .map((s) => String(s.name || '').slice(0, 100))
+      .filter(Boolean)
+      .join(', ');
 
-    const geminiRes = await fetch(
-      'https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent',
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': apiKey,
-          'User-Agent': 'aistudio-build',
-        },
-        body: JSON.stringify({
-          contents: [
+    const { model, thinkingLevel } = resolveModelConfig(speedProfile);
+    const inlineParts = normalizedDocs.map((d) => ({
+      inlineData: {
+        mimeType: d.mimeType,
+        data: d.data,
+      },
+    }));
+
+    const payloadJson = JSON.stringify({
+      systemInstruction: {
+        parts: [{ text: getSystemInstruction(mode) }],
+      },
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            ...inlineParts,
             {
-              role: 'user',
-              parts: [
-                {
-                  inlineData: {
-                    mimeType,
-                    data: base64Data,
-                  },
-                },
-                {
-                  text: getPromptForMode(mode, catalogText, supplierText),
-                },
-              ],
+              text: buildContextPrompt(catalogText, supplierText, normalizedDocs.length),
             },
           ],
-          generationConfig: {
-            thinkingConfig: {
-              thinkingLevel: 'LOW',
-            },
-            responseMimeType: 'application/json',
-            responseSchema: {
-              type: 'OBJECT',
-              properties: {
-                supplierName: { type: 'STRING' },
-                invoiceNumber: { type: 'STRING' },
-                documentDate: { type: 'STRING' },
-                department: { type: 'STRING' },
-                remarks: { type: 'STRING' },
-                items: {
-                  type: 'ARRAY',
-                  items: {
-                    type: 'OBJECT',
-                    properties: {
-                      rawName: { type: 'STRING' },
-                      matchedItemId: { type: 'STRING' },
-                      quantity: { type: 'NUMBER' },
-                      unit: { type: 'STRING' },
-                      rate: { type: 'NUMBER' },
-                      discountPct: { type: 'NUMBER' },
-                      gstPct: { type: 'NUMBER' },
-                      remarks: { type: 'STRING' },
-                    },
-                    required: ['rawName', 'quantity', 'unit', 'rate'],
-                  },
+        },
+      ],
+      generationConfig: {
+        thinkingConfig: {
+          thinkingLevel,
+        },
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: 'OBJECT',
+          properties: {
+            supplierName: { type: 'STRING' },
+            invoiceNumber: { type: 'STRING' },
+            documentDate: { type: 'STRING' },
+            department: { type: 'STRING' },
+            grandTotal: { type: 'NUMBER' },
+            remarks: { type: 'STRING' },
+            items: {
+              type: 'ARRAY',
+              items: {
+                type: 'OBJECT',
+                properties: {
+                  rawName: { type: 'STRING' },
+                  matchedItemId: { type: 'STRING' },
+                  quantity: { type: 'NUMBER' },
+                  unit: { type: 'STRING' },
+                  rate: { type: 'NUMBER' },
+                  lineTotal: { type: 'NUMBER' },
+                  discountPct: { type: 'NUMBER' },
+                  gstPct: { type: 'NUMBER' },
+                  remarks: { type: 'STRING' },
                 },
+                required: ['rawName', 'quantity', 'unit', 'rate'],
               },
-              required: ['items'],
             },
           },
-        }),
+          required: ['items'],
+        },
+      },
+    });
+
+    let geminiRes: Response | null = null;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      geminiRes = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': apiKey,
+            'User-Agent': 'aistudio-build',
+          },
+          body: payloadJson,
+        }
+      );
+      if (geminiRes.ok || attempt === 2 || ![429, 500, 502, 503, 504].includes(geminiRes.status)) {
+        break;
       }
-    );
+      await new Promise((resolve) => setTimeout(resolve, 400 * (attempt + 1)));
+    }
+
+    if (!geminiRes) {
+      return jsonResponse({ error: 'Gemini API request could not be completed.' }, 502);
+    }
 
     const rawBody = await geminiRes.text();
     let geminiData: {
@@ -427,6 +475,7 @@ async function handleExtractDocument(request: Request, env: WorkerEnv): Promise<
         invoiceNumber: typeof parsed.invoiceNumber === 'string' ? parsed.invoiceNumber : '',
         documentDate: typeof parsed.documentDate === 'string' ? parsed.documentDate : '',
         department: typeof parsed.department === 'string' ? parsed.department : '',
+        grandTotal: Number(parsed.grandTotal) || 0,
         remarks: typeof parsed.remarks === 'string' ? parsed.remarks : '',
         items: Array.isArray(parsed.items) ? parsed.items : [],
       },

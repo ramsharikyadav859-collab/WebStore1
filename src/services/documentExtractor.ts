@@ -2,6 +2,13 @@ import { auth } from '../firebase';
 import { ITEM_UNITS, type GroceryItem, type ItemUnit, type Supplier } from '../types/models';
 
 export type DocumentExtractionMode = 'bill' | 'challan' | 'requirement_list';
+export type ExtractionSpeedProfile = 'fast' | 'balanced' | 'deep';
+
+export interface DocumentPageInput {
+  file: File;
+  rotationDeg?: 0 | 90 | 180 | 270;
+  scanEnhance?: boolean;
+}
 
 export interface ExtractedDocumentLine {
   rawName: string;
@@ -9,6 +16,7 @@ export interface ExtractedDocumentLine {
   quantity: number;
   unit: ItemUnit;
   rate: number;
+  lineTotal?: number;
   discountPct: number;
   gstPct: number;
   remarks: string;
@@ -20,6 +28,7 @@ export interface ExtractedDocumentResult {
   invoiceNumber: string;
   documentDate: string;
   department: string;
+  grandTotal?: number;
   remarks: string;
   items: ExtractedDocumentLine[];
 }
@@ -46,24 +55,30 @@ export function matchCatalogItem(rawName: string, hintItemId: string | undefined
     const byId = items.find((i) => i.itemId === hintItemId);
     if (byId) return byId;
   }
+  const cleaned = rawName
+    .replace(/\([^)]*\)|\[[^\]]*\]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
   const q = rawName.trim().toLowerCase();
   if (!q) return undefined;
 
   const exact = items.find(
     (i) =>
       i.name.toLowerCase() === q ||
+      i.name.toLowerCase() === cleaned ||
       (i.nameHi || '').toLowerCase() === q ||
       i.itemCode.toLowerCase() === q
   );
   if (exact) return exact;
 
-  const words = q.split(/\s+/).filter((w) => w.length >= 3);
+  const words = (cleaned || q).split(/\s+/).filter((w) => w.length >= 3);
   if (words.length === 0) return undefined;
 
   let best: { item: GroceryItem; score: number } | null = null;
   for (const item of items) {
     const haystack = `${item.name} ${item.nameHi || ''} ${item.itemCode}`.toLowerCase();
-    if (haystack.includes(q) || q.includes(item.name.toLowerCase())) {
+    if (haystack.includes(cleaned || q) || (cleaned || q).includes(item.name.toLowerCase())) {
       return item;
     }
     let hits = 0;
@@ -88,8 +103,7 @@ export function matchSupplier(supplierName: string, suppliers: Supplier[]): Supp
   );
 }
 
-const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
-const MAX_IMAGE_DIMENSION = 2048;
+const MAX_TOTAL_UPLOAD_BYTES = 15 * 1024 * 1024;
 const SUPPORTED_MIME_SET = new Set([
   'image/jpeg',
   'image/png',
@@ -158,80 +172,168 @@ async function loadImageDimensions(
   }
 }
 
-async function optimizeDocumentBlob(
-  file: File,
-  mimeType: string
-): Promise<{ blob: Blob; mimeType: string }> {
-  // Never alter PDFs or HEIC/HEIF containers client-side
-  if (mimeType === 'application/pdf' || mimeType === 'image/heic' || mimeType === 'image/heif') {
-    return { blob: file, mimeType };
+function applyScanContrastPass(ctx: CanvasRenderingContext2D, width: number, height: number): void {
+  const imageData = ctx.getImageData(0, 0, width, height);
+  const data = imageData.data;
+  const contrast = 1.38;
+  const brightnessOffset = 10;
+
+  for (let i = 0; i < data.length; i += 4) {
+    const r = data[i];
+    const g = data[i + 1];
+    const b = data[i + 2];
+    // Blend gently toward high-contrast luminance so faded thermal ink pops cleanly while keeping color cues
+    const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+    const mixedR = r * 0.35 + lum * 0.65;
+    const mixedG = g * 0.35 + lum * 0.65;
+    const mixedB = b * 0.35 + lum * 0.65;
+
+    data[i] = Math.min(255, Math.max(0, (mixedR - 128) * contrast + 128 + brightnessOffset));
+    data[i + 1] = Math.min(255, Math.max(0, (mixedG - 128) * contrast + 128 + brightnessOffset));
+    data[i + 2] = Math.min(255, Math.max(0, (mixedB - 128) * contrast + 128 + brightnessOffset));
   }
+
+  ctx.putImageData(imageData, 0, 0);
+}
+
+export async function renderTransformedImageBlob(
+  file: File,
+  options: {
+    rotationDeg?: 0 | 90 | 180 | 270;
+    scanEnhance?: boolean;
+    maxDimension?: number;
+    quality?: number;
+  } = {}
+): Promise<{ blob: Blob; mimeType: string; transformed: boolean }> {
+  const detectedMime = resolveSupportedMimeType(file);
+  if (detectedMime === 'application/pdf' || detectedMime === 'image/heic' || detectedMime === 'image/heif') {
+    return { blob: file, mimeType: detectedMime, transformed: false };
+  }
+
+  const rotation = options.rotationDeg || 0;
+  const scanEnhance = Boolean(options.scanEnhance);
+  const maxDimension = options.maxDimension || 1600;
+  const quality = options.quality || 0.84;
 
   try {
     const decoded = await loadImageDimensions(file);
     try {
       const maxEdge = Math.max(decoded.width, decoded.height);
-      const needsResize = maxEdge > MAX_IMAGE_DIMENSION;
-      const needsCompress = file.size > 750 * 1024;
+      const needsResize = maxEdge > maxDimension;
+      const needsCompress = file.size > 480 * 1024;
+      const needsCanvas = rotation !== 0 || scanEnhance || needsResize || needsCompress;
 
-      if (!needsResize && !needsCompress) {
-        return { blob: file, mimeType };
+      if (!needsCanvas) {
+        return { blob: file, mimeType: detectedMime, transformed: false };
       }
 
-      const scale = needsResize ? MAX_IMAGE_DIMENSION / maxEdge : 1;
-      const targetW = Math.max(1, Math.round(decoded.width * scale));
-      const targetH = Math.max(1, Math.round(decoded.height * scale));
+      const scale = needsResize ? maxDimension / maxEdge : 1;
+      const drawW = Math.max(1, Math.round(decoded.width * scale));
+      const drawH = Math.max(1, Math.round(decoded.height * scale));
+      const rotatedSideways = rotation === 90 || rotation === 270;
 
       const canvas = document.createElement('canvas');
-      canvas.width = targetW;
-      canvas.height = targetH;
+      canvas.width = rotatedSideways ? drawH : drawW;
+      canvas.height = rotatedSideways ? drawW : drawH;
+
       const ctx = canvas.getContext('2d');
       if (!ctx) {
-        return { blob: file, mimeType };
+        return { blob: file, mimeType: detectedMime, transformed: false };
       }
 
-      // Solid white background preserves legibility for transparent PNG invoices when saved as JPEG
       ctx.fillStyle = '#ffffff';
-      ctx.fillRect(0, 0, targetW, targetH);
-      decoded.draw(ctx, targetW, targetH);
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      ctx.save();
+      ctx.translate(canvas.width / 2, canvas.height / 2);
+      if (rotation !== 0) {
+        ctx.rotate((rotation * Math.PI) / 180);
+      }
+      ctx.translate(-drawW / 2, -drawH / 2);
+      decoded.draw(ctx, drawW, drawH);
+      ctx.restore();
+
+      if (scanEnhance) {
+        applyScanContrastPass(ctx, canvas.width, canvas.height);
+      }
 
       const compressedBlob = await new Promise<Blob | null>((resolve) =>
-        canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.86)
+        canvas.toBlob((b) => resolve(b), 'image/jpeg', quality)
       );
 
-      if (compressedBlob && (needsResize || compressedBlob.size < file.size)) {
-        return { blob: compressedBlob, mimeType: 'image/jpeg' };
+      if (compressedBlob && (rotation !== 0 || scanEnhance || needsResize || compressedBlob.size < file.size)) {
+        return { blob: compressedBlob, mimeType: 'image/jpeg', transformed: true };
       }
-      return { blob: file, mimeType };
+      return { blob: file, mimeType: detectedMime, transformed: false };
     } finally {
       decoded.cleanup();
     }
   } catch {
-    return { blob: file, mimeType };
+    return { blob: file, mimeType: detectedMime, transformed: false };
   }
 }
 
-async function fileToBase64Payload(file: File): Promise<{ mimeType: string; base64Data: string }> {
-  const detectedMime = resolveSupportedMimeType(file);
-  const { blob, mimeType } = await optimizeDocumentBlob(file, detectedMime);
+async function pageToBase64Payload(
+  page: DocumentPageInput,
+  speedProfile: ExtractionSpeedProfile
+): Promise<{ mimeType: string; base64Data: string; byteSize: number }> {
+  const maxDimension = speedProfile === 'deep' ? 2048 : 1600;
+  const quality = speedProfile === 'deep' ? 0.88 : 0.84;
 
-  if (blob.size > MAX_UPLOAD_BYTES) {
-    const sizeMb = (blob.size / (1024 * 1024)).toFixed(1);
-    throw new Error(
-      `File is ${sizeMb} MB, which exceeds the 10 MB upload limit. Please compress the PDF or crop the image.`
-    );
-  }
+  const { blob, mimeType } = await renderTransformedImageBlob(page.file, {
+    rotationDeg: page.rotationDeg,
+    scanEnhance: page.scanEnhance,
+    maxDimension,
+    quality,
+  });
 
   const dataUrl = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result || ''));
-    reader.onerror = () => reject(new Error('Failed to read selected file.'));
+    reader.onerror = () => reject(new Error(`Failed to read file "${page.file.name}".`));
     reader.readAsDataURL(blob);
   });
 
   const commaIdx = dataUrl.indexOf(',');
   const base64Data = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
-  return { mimeType, base64Data };
+  return { mimeType, base64Data, byteSize: blob.size };
+}
+
+function convertToCatalogUnit(params: {
+  rawQty: number;
+  extractedUnit: ItemUnit;
+  targetUnit: ItemUnit;
+  extractedRate: number;
+  lineTotal: number;
+}): { quantity: number; rate: number } {
+  const { rawQty, extractedUnit, targetUnit, extractedRate, lineTotal } = params;
+  let qty = rawQty;
+
+  if (extractedUnit === 'g' && targetUnit === 'kg') {
+    qty = rawQty / 1000;
+  } else if (extractedUnit === 'kg' && targetUnit === 'g') {
+    qty = rawQty * 1000;
+  } else if (extractedUnit === 'ml' && targetUnit === 'L') {
+    qty = rawQty / 1000;
+  } else if (extractedUnit === 'L' && targetUnit === 'ml') {
+    qty = rawQty * 1000;
+  } else if (extractedUnit === 'dozen' && targetUnit === 'pcs') {
+    qty = rawQty * 12;
+  } else if (extractedUnit === 'pcs' && targetUnit === 'dozen') {
+    qty = rawQty / 12;
+  }
+
+  qty = Math.max(0.01, Math.round(qty * 1000) / 1000);
+
+  // Compute exact rate per targetUnit using lineTotal whenever available
+  let rate = extractedRate;
+  if (lineTotal > 0 && qty > 0) {
+    rate = Math.round((lineTotal / qty) * 100) / 100;
+  } else if (rate <= 0 && lineTotal > 0 && rawQty > 0) {
+    rate = Math.round((lineTotal / rawQty) * 100) / 100;
+  }
+
+  return { quantity: qty, rate };
 }
 
 async function postExtractRequest(token: string, bodyJson: string): Promise<Response> {
@@ -256,13 +358,13 @@ function parseErrorResponseText(rawText: string, status: number): string {
   }
 
   if (status === 413) {
-    return 'File is too large for upload (413). Keep PDFs under 10 MB or crop the photo.';
+    return 'File is too large for upload (413). Keep PDFs under 15 MB or reduce page count.';
   }
   if (status === 401) {
     return 'Session expired or unauthorized (401). Please sign in again.';
   }
   if (status === 502 || status === 504) {
-    return `Document extraction timed out or gateway error (${status}). Please try a smaller or clearer image/PDF.`;
+    return `Document extraction timed out or gateway error (${status}). Try "Turbo" mode or fewer pages.`;
   }
 
   const stripped = rawText.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
@@ -270,8 +372,10 @@ function parseErrorResponseText(rawText: string, status: number): string {
 }
 
 export async function extractDocumentDetails(params: {
-  file: File;
+  file?: File;
+  pages?: DocumentPageInput[];
   mode: DocumentExtractionMode;
+  speedProfile?: ExtractionSpeedProfile;
   items: GroceryItem[];
   suppliers: Supplier[];
 }): Promise<ExtractedDocumentResult> {
@@ -280,11 +384,31 @@ export async function extractDocumentDetails(params: {
     throw new Error('Please sign in to extract document details.');
   }
 
-  const { mimeType, base64Data } = await fileToBase64Payload(params.file);
+  const speedProfile: ExtractionSpeedProfile = params.speedProfile || 'balanced';
+  const pages: DocumentPageInput[] =
+    params.pages && params.pages.length > 0
+      ? params.pages.slice(0, 6)
+      : params.file
+      ? [{ file: params.file }]
+      : [];
+
+  if (pages.length === 0) {
+    throw new Error('Select or capture at least one document image or PDF.');
+  }
+
+  const encodedPages = await Promise.all(pages.map((p) => pageToBase64Payload(p, speedProfile)));
+  const totalBytes = encodedPages.reduce((sum, p) => sum + p.byteSize, 0);
+  if (totalBytes > MAX_TOTAL_UPLOAD_BYTES) {
+    const totalMb = (totalBytes / (1024 * 1024)).toFixed(1);
+    throw new Error(
+      `Combined upload size is ${totalMb} MB, exceeding the 15 MB limit. Remove extra pages or upload a compressed PDF.`
+    );
+  }
+
   const bodyJson = JSON.stringify({
     mode: params.mode,
-    mimeType,
-    base64Data,
+    speedProfile,
+    documents: encodedPages.map(({ mimeType, base64Data }) => ({ mimeType, base64Data })),
     catalogItems: params.items
       .filter((i) => i.isActive)
       .map((i) => ({
@@ -321,6 +445,7 @@ export async function extractDocumentDetails(params: {
     invoiceNumber?: string;
     documentDate?: string;
     department?: string;
+    grandTotal?: number;
     remarks?: string;
     items?: Array<{
       rawName?: string;
@@ -328,6 +453,7 @@ export async function extractDocumentDetails(params: {
       quantity?: number;
       unit?: string;
       rate?: number;
+      lineTotal?: number;
       discountPct?: number;
       gstPct?: number;
       remarks?: string;
@@ -347,15 +473,29 @@ export async function extractDocumentDetails(params: {
   const normalizedItems: ExtractedDocumentLine[] = (Array.isArray(payload.items) ? payload.items : []).map((row) => {
     const rawName = String(row.rawName || '').trim();
     const matched = matchCatalogItem(rawName, row.matchedItemId, activeItems);
+    const extractedUnit = normalizeUnit(row.unit, matched?.unit || 'kg');
+    const targetUnit = matched?.unit || extractedUnit;
+    const rawQty = Math.max(0.01, Number(row.quantity) || 1);
     const extractedRate = Number(row.rate) || 0;
+    const lineTotal = Math.max(0, Number(row.lineTotal) || 0);
+
+    const { quantity, rate } = convertToCatalogUnit({
+      rawQty,
+      extractedUnit,
+      targetUnit,
+      extractedRate,
+      lineTotal,
+    });
+
     const fallbackRate = matched ? matched.lastPurchaseRate || matched.currentMarketRate || 0 : 0;
 
     return {
       rawName,
       matchedItemId: matched?.itemId || '',
-      quantity: Math.max(0.01, Number(row.quantity) || 1),
-      unit: matched?.unit || normalizeUnit(row.unit, 'kg'),
-      rate: extractedRate > 0 ? extractedRate : fallbackRate,
+      quantity,
+      unit: targetUnit,
+      rate: rate > 0 ? rate : fallbackRate,
+      lineTotal,
       discountPct: Math.max(0, Math.min(100, Number(row.discountPct) || 0)),
       gstPct: Math.max(0, Math.min(100, Number(row.gstPct) || 0)),
       remarks: String(row.remarks || '').trim(),
@@ -373,6 +513,7 @@ export async function extractDocumentDetails(params: {
     invoiceNumber: String(payload.invoiceNumber || '').trim(),
     documentDate: dateVal,
     department: String(payload.department || '').trim(),
+    grandTotal: Number(payload.grandTotal) || 0,
     remarks: String(payload.remarks || '').trim(),
     items: normalizedItems,
   };
